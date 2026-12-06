@@ -1,0 +1,111 @@
+properties:
+  file.name:
+    displayName: Thread
+  summary:
+    displayName: Summary
+  from_name:
+    displayName: From
+  project:
+    displayName: Project
+  bucket:
+    displayName: Bucket
+  status:
+    displayName: Status
+  last_date:
+    displayName: Last Date
+  waiting_on:
+    displayName: Waiting On
+
+views:
+  - type: table
+    name: Queue
+    filters:
+      and:
+        - 'file.inFolder("mail")'
+        - 'status == "review" || status == "new"'
+    groupBy:
+      property: bucket
+      direction: ASC
+    sort:
+      - property: last_date
+        direction: DESC
+    order:
+      - file.name
+      - summary
+      - from_name
+      - project
+      - status
+      - last_date
+      - waiting_on
+
+  - type: table
+    name: Waiting On
+    filters:
+      and:
+        - 'file.inFolder("mail")'
+        - 'waiting_on == "us" || waiting_on == "party"'
+    groupBy:
+      property: waiting_on
+      direction: ASC
+    sort:
+      - property: last_date
+        direction: DESC
+    order:
+      - file.name
+      - summary
+      - from_name
+      - project
+      - status
+      - last_date
+      - waiting_on
+
+  - type: table
+    name: All Mail
+    filters:
+      and:
+        - 'file.inFolder("mail")'
+    sort:
+      - property: last_date
+        direction: DESC
+    order:
+      - file.name
+      - summary
+      - from_name
+      - project
+      - bucket
+      - status
+      - last_date
+      - waiting_on
+
+  - type: table
+    name: Muted
+    filters:
+      and:
+        - 'file.inFolder("mail")'
+        - 'status == "muted"'
+    sort:
+      - property: last_date
+        direction: DESC
+    order:
+      - file.name
+      - summary
+      - from_name
+      - status
+      - last_date
+
+  - type: table
+    name: For This Note
+    filters:
+      and:
+        - 'file.inFolder("mail")'
+        - '(project == this.file.asLink() || job == this.file.asLink() || people.contains(this.file.asLink()))'
+    sort:
+      - property: last_date
+        direction: DESC
+    order:
+      - file.name
+      - summary
+      - from_name
+      - status
+      - last_date
+      - waiting_on
