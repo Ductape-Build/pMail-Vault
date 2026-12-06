@@ -17,9 +17,12 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
+from pmail.cli import build_parser
 from pmail.providers.base import html_to_text
 from pmail.providers.gmail import GmailProvider
+from pmail.providers.gworkspace_mcp import GoogleWorkspaceMcpProvider
 from pmail.providers.imap import ImapProvider
+from pmail.vault import VaultConfig, build_provider
 
 
 def _b64url_encode(text: str) -> str:
@@ -125,8 +128,19 @@ class _StubImapClient:
 
 
 class _StubHttpResponse:
-    def __init__(self, payload: dict[str, Any]) -> None:
-        self._bytes = json.dumps(payload).encode("utf-8")
+    def __init__(
+        self,
+        payload: dict[str, Any] | bytes | str,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        if isinstance(payload, bytes):
+            self._bytes = payload
+        elif isinstance(payload, str):
+            self._bytes = payload.encode("utf-8")
+        else:
+            self._bytes = json.dumps(payload).encode("utf-8")
+        self.headers = headers or {}
 
     def read(self) -> bytes:
         return self._bytes
@@ -481,6 +495,381 @@ class GmailProviderTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             provider.fetch_new(cursor="100")
         self.assertEqual(ctx.exception.code, 500)
+
+
+class GoogleWorkspaceMcpProviderTests(unittest.TestCase):
+    def _sse_body(self, *events: dict[str, Any]) -> str:
+        chunks = [f"event: message\ndata: {json.dumps(ev)}\n\n" for ev in events]
+        return "".join(chunks)
+
+    def test_mcp_sse_and_json_handshake_search_batch_thread_join_and_body_splitting(self) -> None:
+        seen_requests: list[tuple[dict[str, str], dict[str, Any]]] = []
+
+        search_text = (
+            "Found 2 messages matching query:\n\n"
+            "  1. Message ID: 1a24dab9edf54e24\n"
+            "     Web Link: https://mail.google.com/mail/u/0/#all/1a24dab9edf54e24\n"
+            "     Thread ID: thr-alpha-01\n"
+            "     Thread Link: https://mail.google.com/mail/u/0/#all/thr-alpha-01\n"
+            "  2. Message ID: 1a24dab9edf54e25\n"
+            "     Web Link: https://mail.google.com/mail/u/0/#all/1a24dab9edf54e25\n"
+            "     Thread ID: thr-beta-02\n"
+            "     Thread Link: https://mail.google.com/mail/u/0/#all/thr-beta-02\n"
+        )
+        batch_text = (
+            "Retrieved 2 messages:\n\n"
+            "Message ID: 1a24dab9edf54e24\n"
+            "Subject: Cabinet Draw Request\n"
+            "From: Maya Carpenter <maya@millwork.example>\n"
+            "Date: Sat, 06 Dec 2026 09:00:00 -0500\n"
+            "Message-ID: <draw-101@millwork.example>\n"
+            "To: Owner <owner@example.com>, pm@example.com\n"
+            "Cc: ap@example.com\n"
+            "Web Link: https://mail.google.com/mail/u/0/#all/1a24dab9edf54e24\n\n"
+            "--- BODY ---\n"
+            "Please approve the cabinet deposit.\n"
+            "---\n"
+            "Maya Carpenter\n"
+            "---\n\n"
+            "Message ID: 1a24dab9edf54e25\n"
+            "Subject: Permit Status Update\n"
+            "From: permits@city.gov\n"
+            "Date: Sat, 06 Dec 2026 16:30:00 +0000\n"
+            "To: owner@example.com\n"
+            "Web Link: https://mail.google.com/mail/u/0/#all/1a24dab9edf54e25\n\n"
+            "--- BODY ---\n"
+            "<html><style>p{color:blue}</style><body><p>Inspection <b>passed</b>.</p></body></html>\n"
+            "---\n"
+        )
+
+        def stub_urlopen(req: Any, timeout: int = 60) -> _StubHttpResponse:
+            del timeout
+            body = json.loads(req.data.decode("utf-8"))
+            hdrs = {k.lower(): v for k, v in req.header_items()}
+            seen_requests.append((hdrs, body))
+            method = body.get("method")
+
+            if method == "initialize":
+                self.assertEqual(hdrs.get("content-type"), "application/json")
+                self.assertIn("text/event-stream", hdrs.get("accept", ""))
+                sse = self._sse_body(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"protocolVersion": "2025-03-26", "capabilities": {}},
+                    }
+                )
+                return _StubHttpResponse(
+                    sse,
+                    headers={
+                        "Content-Type": "text/event-stream",
+                        "Mcp-Session-Id": "sess-xyz-99",
+                    },
+                )
+
+            if method == "notifications/initialized":
+                self.assertEqual(hdrs.get("mcp-session-id"), "sess-xyz-99")
+                return _StubHttpResponse(b"", headers={"Content-Type": "application/json"})
+
+            if method == "tools/call":
+                self.assertEqual(hdrs.get("mcp-session-id"), "sess-xyz-99")
+                tool_name = body["params"]["name"]
+                tool_args = body["params"]["arguments"]
+                if tool_name == "search_gmail_messages":
+                    self.assertEqual(tool_args["user_google_email"], "owner@example.com")
+                    self.assertEqual(tool_args["query"], "newer_than:7d label:inbox")
+                    self.assertEqual(tool_args["page_size"], 50)
+                    sse = self._sse_body(
+                        {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}},
+                        {
+                            "jsonrpc": "2.0",
+                            "id": body["id"],
+                            "result": {"content": [{"type": "text", "text": search_text}]},
+                        },
+                    )
+                    return _StubHttpResponse(sse, headers={"Content-Type": "text/event-stream; charset=utf-8"})
+
+                if tool_name == "get_gmail_messages_content_batch":
+                    self.assertEqual(
+                        tool_args["message_ids"],
+                        ["1a24dab9edf54e24", "1a24dab9edf54e25"],
+                    )
+                    self.assertEqual(tool_args["format"], "full")
+                    self.assertEqual(tool_args["body_format"], "text")
+                    return _StubHttpResponse(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": body["id"],
+                            "result": {"content": [{"type": "text", "text": batch_text}]},
+                        },
+                        headers={"Content-Type": "application/json"},
+                    )
+
+            raise AssertionError(f"Unexpected MCP call: {body}")
+
+        provider = GoogleWorkspaceMcpProvider(
+            user_google_email="owner@example.com",
+            query="label:inbox",
+            urlopen=stub_urlopen,
+        )
+        msgs, next_cursor = provider.fetch_new(cursor=None, lookback_days=7)
+
+        self.assertEqual(len(seen_requests), 4)
+        self.assertEqual(len(msgs), 2)
+
+        first, second = msgs
+        self.assertEqual(first.message_id, "draw-101@millwork.example")
+        self.assertEqual(first.thread_id, "thr-alpha-01")
+        self.assertEqual(first.sent_at, "2026-12-06T14:00:00Z")
+        self.assertEqual(first.from_email, "maya@millwork.example")
+        self.assertEqual(first.from_name, "Maya Carpenter")
+        self.assertEqual(first.to_addrs, ("owner@example.com", "pm@example.com"))
+        self.assertEqual(first.cc_addrs, ("ap@example.com",))
+        self.assertEqual(
+            first.body_text,
+            "Please approve the cabinet deposit.\n---\nMaya Carpenter",
+        )
+
+        self.assertEqual(second.message_id, "1a24dab9edf54e25")
+        self.assertEqual(second.thread_id, "thr-beta-02")
+        self.assertEqual(second.sent_at, "2026-12-06T16:30:00Z")
+        self.assertEqual(second.body_text, "Inspection passed.")
+        self.assertNotIn("color:blue", second.body_text)
+
+        self.assertEqual(next_cursor, "1796574600")
+        self.assertEqual(
+            provider.thread_url("thr-alpha-01"),
+            "https://mail.google.com/mail/u/0/#all/thr-alpha-01",
+        )
+
+    def test_mcp_incremental_cursor_overlap_pagination_and_empty_results(self) -> None:
+        search_queries: list[dict[str, Any]] = []
+        batch_calls: list[list[str]] = []
+
+        def stub_urlopen(req: Any, timeout: int = 60) -> _StubHttpResponse:
+            del timeout
+            body = json.loads(req.data.decode("utf-8"))
+            method = body.get("method")
+            if method == "initialize":
+                return _StubHttpResponse(
+                    {"jsonrpc": "2.0", "id": body["id"], "result": {}},
+                    headers={"Content-Type": "application/json", "Mcp-Session-Id": "s-2"},
+                )
+            if method == "notifications/initialized":
+                return _StubHttpResponse(b"")
+
+            tool_name = body["params"]["name"]
+            args = body["params"]["arguments"]
+            if tool_name == "search_gmail_messages":
+                search_queries.append(args)
+                if args["query"].startswith("after:1796574300") and "page_token" not in args:
+                    text = (
+                        "  1. Message ID: m1\n"
+                        "     Thread ID: t1\n"
+                        "More results available. Use page_token='tok-page-2' to continue.\n"
+                    )
+                elif args.get("page_token") == "tok-page-2":
+                    text = (
+                        "  1. Message ID: m2\n"
+                        "     Thread ID: t2\n"
+                        "  2. Message ID: m3\n"
+                        "     Thread ID: t3\n"
+                        'Next page: page_token="tok-page-3"\n'
+                    )
+                else:
+                    text = "No messages found matching query."
+                return _StubHttpResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"content": [{"type": "text", "text": text}]},
+                    },
+                    headers={"Content-Type": "application/json"},
+                )
+
+            if tool_name == "get_gmail_messages_content_batch":
+                batch_calls.append(list(args["message_ids"]))
+                text = (
+                    "Retrieved 2 messages:\n\n"
+                    "Message ID: m1\n"
+                    "Subject: Overlap Old\n"
+                    "From: a@example.com\n"
+                    "Date: Sat, 06 Dec 2026 16:28:00 +0000\n\n"
+                    "--- BODY ---\n"
+                    "Already seen.\n"
+                    "---\n\n"
+                    "Message ID: m2\n"
+                    "Subject: Brand New\n"
+                    "From: b@example.com\n"
+                    "Date: Sat, 06 Dec 2026 17:00:00 +0000\n\n"
+                    "--- BODY ---\n"
+                    "New arrival.\n"
+                )
+                return _StubHttpResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"content": [{"type": "text", "text": text}]},
+                    },
+                    headers={"Content-Type": "application/json"},
+                )
+
+            raise AssertionError(f"Unexpected call: {body}")
+
+        provider = GoogleWorkspaceMcpProvider(
+            user_google_email="owner@example.com",
+            max_messages=2,
+            urlopen=stub_urlopen,
+        )
+        msgs, next_cursor = provider.fetch_new(cursor="1796574600", lookback_days=14)
+        self.assertEqual(len(search_queries), 2)
+        self.assertEqual(search_queries[0]["query"], "after:1796574300")
+        self.assertEqual(search_queries[0]["page_size"], 2)
+        self.assertEqual(search_queries[1]["page_token"], "tok-page-2")
+        self.assertEqual(batch_calls, [["m1", "m2"]])
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(next_cursor, "1796576400")
+
+        empty_msgs, preserved_cursor = provider.fetch_new(cursor=next_cursor, lookback_days=14)
+        self.assertEqual(empty_msgs, [])
+        self.assertEqual(preserved_cursor, "1796576400")
+        self.assertEqual(len(batch_calls), 1)
+
+    def test_mcp_batch_chunking_over_25_iso_cursor_and_initial_empty(self) -> None:
+        batch_sizes: list[int] = []
+        observed_queries: list[str] = []
+
+        def stub_urlopen(req: Any, timeout: int = 60) -> _StubHttpResponse:
+            del timeout
+            body = json.loads(req.data.decode("utf-8"))
+            method = body.get("method")
+            if method == "initialize":
+                return _StubHttpResponse(
+                    {"jsonrpc": "2.0", "id": body["id"], "result": {}},
+                    headers={"Content-Type": "application/json", "Mcp-Session-Id": "s-3"},
+                )
+            if method == "notifications/initialized":
+                return _StubHttpResponse(b"")
+
+            tool_name = body["params"]["name"]
+            args = body["params"]["arguments"]
+            if tool_name == "search_gmail_messages":
+                observed_queries.append(args["query"])
+                if args["query"].startswith("newer_than:"):
+                    return _StubHttpResponse(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": body["id"],
+                            "result": {"content": [{"type": "text", "text": "No messages found."}]},
+                        }
+                    )
+                lines = ["Found 27 messages:"]
+                for i in range(27):
+                    lines.append(f"  {i + 1}. Message ID: gm-{i:02d}")
+                    if i < 26:
+                        lines.append(f"     Thread ID: thr-{i:02d}")
+                return _StubHttpResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"content": [{"type": "text", "text": "\n".join(lines)}]},
+                    }
+                )
+
+            if tool_name == "get_gmail_messages_content_batch":
+                ids = list(args["message_ids"])
+                batch_sizes.append(len(ids))
+                blocks = [
+                    (
+                        f"Message ID: {mid}\n"
+                        f"Subject: Item {mid}\n"
+                        f"From: sender@example.com\n"
+                        f"Date: Sat, 06 Dec 2026 14:00:00 +0000\n\n"
+                        f"--- BODY ---\n"
+                        f"Body for {mid}"
+                    )
+                    for mid in ids
+                ]
+                text = f"Retrieved {len(ids)} messages:\n\n" + "\n---\n\n".join(blocks)
+                return _StubHttpResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {"content": [{"type": "text", "text": text}]},
+                    }
+                )
+
+            raise AssertionError(f"Unexpected call: {body}")
+
+        provider = GoogleWorkspaceMcpProvider(
+            user_google_email="owner@example.com",
+            max_messages=100,
+            urlopen=stub_urlopen,
+        )
+        msgs_empty, cursor_empty = provider.fetch_new(cursor=None, lookback_days=3)
+        self.assertEqual(msgs_empty, [])
+        self.assertIsNone(cursor_empty)
+        self.assertEqual(observed_queries[0], "newer_than:3d")
+
+        msgs, next_cursor = provider.fetch_new(cursor="2026-12-06T14:00:00Z", lookback_days=3)
+        self.assertEqual(observed_queries[1], "after:1796565300")
+        self.assertEqual(batch_sizes, [25, 2])
+        self.assertEqual(len(msgs), 27)
+        self.assertEqual(msgs[0].thread_id, "thr-00")
+        self.assertEqual(msgs[26].thread_id, "gm-26")
+        self.assertEqual(next_cursor, "1796565600")
+
+    def test_mcp_vault_config_factory_and_cli_flags(self) -> None:
+        cfg = VaultConfig.from_dict(
+            {
+                "provider": "google-workspace-mcp",
+                "mailbox_email": "owner@example.com",
+                "mcp_url": "http://127.0.0.1:9999/mcp",
+                "max_messages": 25,
+                "gmail_query": "-category:promotions",
+            }
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = build_provider(Path(tmp), cfg)
+        self.assertIsInstance(provider, GoogleWorkspaceMcpProvider)
+        assert isinstance(provider, GoogleWorkspaceMcpProvider)
+        self.assertEqual(provider.user_google_email, "owner@example.com")
+        self.assertEqual(provider.mcp_url, "http://127.0.0.1:9999/mcp")
+        self.assertEqual(provider.max_messages, 25)
+        self.assertEqual(provider.query, "-category:promotions")
+
+        parser = build_parser()
+        init_args = parser.parse_args(
+            [
+                "init",
+                "--provider",
+                "google-workspace-mcp",
+                "--mailbox",
+                "owner@example.com",
+                "--mcp-url",
+                "http://127.0.0.1:8765/mcp",
+                "--max-messages",
+                "40",
+            ]
+        )
+        self.assertEqual(init_args.provider, "google-workspace-mcp")
+        self.assertEqual(init_args.mcp_url, "http://127.0.0.1:8765/mcp")
+        self.assertEqual(init_args.max_messages, 40)
+
+        sync_args = parser.parse_args(
+            [
+                "sync",
+                "--provider",
+                "google-workspace-mcp",
+                "--mcp-url",
+                "http://127.0.0.1:8766/mcp",
+                "--max-messages",
+                "15",
+            ]
+        )
+        self.assertEqual(sync_args.provider, "google-workspace-mcp")
+        self.assertEqual(sync_args.mcp_url, "http://127.0.0.1:8766/mcp")
+        self.assertEqual(sync_args.max_messages, 15)
 
 
 if __name__ == "__main__":

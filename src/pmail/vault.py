@@ -35,11 +35,12 @@ from pmail.frontmatter import (
 from pmail.providers.base import MailProvider, html_to_text, looks_like_html, make_snippet
 from pmail.providers.fixture import FixtureProvider
 from pmail.providers.gmail import GmailProvider
+from pmail.providers.gworkspace_mcp import GoogleWorkspaceMcpProvider
 from pmail.providers.imap import ImapProvider
 from pmail.rules import append_mute_rule, load_mail_rules
 from pmail.store import StateStore
 
-ProviderKind = Literal["gmail", "imap", "fixture"]
+ProviderKind = Literal["gmail", "imap", "fixture", "google-workspace-mcp"]
 
 _PROPOSAL_CALLOUT_RE = re.compile(r"^>\s*\[!important\]\s*Agent Proposal\b", re.IGNORECASE)
 _CHECKBOX_LINE_RE = re.compile(r"^\s*[-*]\s+\[[ xX]\]\s+")
@@ -73,6 +74,8 @@ class VaultConfig:
     gmail_refresh_token: str = ""
     gmail_token_path: str = ".local/gmail-token.json"
     gmail_query: str = ""
+    mcp_url: str = "http://127.0.0.1:8765/mcp"
+    max_messages: int = 50
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -82,7 +85,7 @@ class VaultConfig:
         raw_provider = str(data.get("provider", "fixture") or "fixture").strip().lower()
         provider: ProviderKind = (
             cast(ProviderKind, raw_provider)
-            if raw_provider in ("gmail", "imap", "fixture")
+            if raw_provider in ("gmail", "imap", "fixture", "google-workspace-mcp")
             else "fixture"
         )
         return cls(
@@ -102,6 +105,8 @@ class VaultConfig:
             gmail_refresh_token=str(data.get("gmail_refresh_token", "") or ""),
             gmail_token_path=str(data.get("gmail_token_path", ".local/gmail-token.json") or ".local/gmail-token.json"),
             gmail_query=str(data.get("gmail_query", "") or ""),
+            mcp_url=str(data.get("mcp_url", "http://127.0.0.1:8765/mcp") or "http://127.0.0.1:8765/mcp"),
+            max_messages=int(data.get("max_messages", 50) or 50),
         )
 
 
@@ -208,6 +213,13 @@ def build_provider(
             refresh_token=config.gmail_refresh_token,
             token_path=token_path,
             query=config.gmail_query,
+        )
+    if kind == "google-workspace-mcp":
+        return GoogleWorkspaceMcpProvider(
+            user_google_email=config.mailbox_email,
+            mcp_url=config.mcp_url,
+            query=config.gmail_query,
+            max_messages=config.max_messages,
         )
     raise ValueError(f"Unknown mail provider: {kind!r}")
 

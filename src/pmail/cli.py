@@ -78,6 +78,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
         fixture_path=fixture_path,
         buildtrack_cli=args.buildtrack_cli or "",
         lookback_days=args.lookback_days,
+        mcp_url=args.mcp_url,
+        max_messages=args.max_messages,
     )
     template_dir = Path(args.template).expanduser().resolve() if args.template else None
     result = init_vault(target, template_dir=template_dir, config=config)
@@ -98,6 +100,10 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     config = load_config(vault_dir)
     if args.lookback_days is not None:
         config.lookback_days = args.lookback_days
+    if args.mcp_url is not None:
+        config.mcp_url = args.mcp_url
+    if args.max_messages is not None:
+        config.max_messages = args.max_messages
     provider_override = args.provider
     if not provider_override and args.fixture:
         provider_override = "fixture"
@@ -249,7 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("dir", nargs="?", default=None, help="Target vault directory")
     p_init.add_argument(
         "--provider",
-        choices=("gmail", "imap", "fixture"),
+        choices=("gmail", "imap", "fixture", "google-workspace-mcp"),
         default="fixture",
         help="Mail provider (default: fixture)",
     )
@@ -257,6 +263,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--fixture", default="", help="Path to JSON fixture file")
     p_init.add_argument("--buildtrack-cli", default="", help="Path to buildtrack CLI")
     p_init.add_argument("--lookback-days", type=int, default=14, help="Initial sync lookback days")
+    p_init.add_argument(
+        "--mcp-url",
+        default="http://127.0.0.1:8765/mcp",
+        help="Google Workspace MCP server URL",
+    )
+    p_init.add_argument(
+        "--max-messages",
+        type=int,
+        default=50,
+        help="Maximum messages fetched per MCP sync",
+    )
     p_init.add_argument("--template", default="", help="Custom template directory")
     p_init.set_defaults(func=_cmd_init)
 
@@ -264,12 +281,19 @@ def build_parser() -> argparse.ArgumentParser:
     _add_shared_flags(p_sync)
     p_sync.add_argument(
         "--provider",
-        choices=("gmail", "imap", "fixture"),
+        choices=("gmail", "imap", "fixture", "google-workspace-mcp"),
         default=None,
         help="Override configured mail provider",
     )
     p_sync.add_argument("--fixture", default=None, help="Override JSON fixture path")
     p_sync.add_argument("--lookback-days", type=int, default=None, help="Override lookback window")
+    p_sync.add_argument("--mcp-url", default=None, help="Override Google Workspace MCP server URL")
+    p_sync.add_argument(
+        "--max-messages",
+        type=int,
+        default=None,
+        help="Override maximum messages fetched per MCP sync",
+    )
     p_sync.set_defaults(func=_cmd_sync)
 
     p_sync_bt = sub.add_parser("sync-bt", help="Refresh read-only BuildTrack reference notes")
