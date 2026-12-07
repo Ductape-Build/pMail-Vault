@@ -1,0 +1,869 @@
+.pmail-view-container {
+  padding: 0 !important;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.pmail-inbox {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pmail-inbox .is-hidden {
+  display: none !important;
+}
+
+/* Top bar */
+.pmail-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.pmail-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.pmail-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-s, 6px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: none;
+  height: auto;
+  line-height: 1.3;
+}
+
+.pmail-tab:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.pmail-tab.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.pmail-tab-badge {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+
+.pmail-tab.is-active .pmail-tab-badge {
+  background: color-mix(in srgb, var(--text-on-accent) 20%, transparent);
+  color: var(--text-on-accent);
+}
+
+.pmail-search-wrap {
+  flex: 1 1 180px;
+  min-width: 150px;
+  max-width: 340px;
+  margin-left: auto;
+}
+
+.pmail-search-input {
+  width: 100%;
+  height: 28px;
+  padding: 2px 10px;
+  border-radius: var(--radius-s, 6px);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 12.5px;
+}
+
+.pmail-search-input:focus {
+  border-color: var(--interactive-accent);
+  outline: none;
+}
+
+.pmail-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Buttons */
+.pmail-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-s, 6px);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1.25;
+  height: auto;
+  box-shadow: none;
+  white-space: nowrap;
+}
+
+.pmail-btn:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+}
+
+.pmail-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pmail-btn-primary {
+  background: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.pmail-btn-primary:hover:not(:disabled) {
+  background: var(--interactive-accent-hover, var(--interactive-accent));
+  filter: brightness(1.05);
+}
+
+.pmail-btn-subtle {
+  background: transparent;
+}
+
+.pmail-btn-danger {
+  border-color: color-mix(in srgb, var(--color-red) 45%, var(--background-modifier-border));
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 8%, transparent);
+}
+
+.pmail-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-red) 16%, transparent);
+}
+
+.pmail-btn-danger-subtle {
+  color: var(--color-red);
+  background: transparent;
+}
+
+.pmail-btn-danger-subtle:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-red) 10%, transparent);
+}
+
+.pmail-btn-sm {
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+.pmail-btn-icon {
+  padding: 4px 8px;
+  min-width: 28px;
+}
+
+.pmail-btn-ico {
+  display: inline-flex;
+  align-items: center;
+}
+
+.pmail-btn-ico svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Two-pane body */
+.pmail-body {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) 1fr;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Left pane: Thread list */
+.pmail-list-pane {
+  overflow-y: auto;
+  border-right: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  min-width: 0;
+}
+
+.pmail-group-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.pmail-group-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.pmail-thread-row {
+  padding: 9px 12px 9px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  border-left: 3px solid transparent;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--background-primary);
+}
+
+.pmail-thread-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.pmail-thread-row.is-selected {
+  background: var(--background-modifier-active-hover, var(--background-modifier-hover));
+  border-left-color: var(--interactive-accent);
+}
+
+.pmail-row-top,
+.pmail-row-mid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pmail-row-sender {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pmail-row-date {
+  font-size: 11px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.pmail-row-subject {
+  font-size: 12.5px;
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pmail-row-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pmail-row-summary {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pmail-row-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+/* Pills & chips */
+.pmail-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
+.pmail-pill-decision {
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 15%, transparent);
+}
+
+.pmail-pill-action {
+  color: var(--color-orange);
+  background: color-mix(in srgb, var(--color-orange) 16%, transparent);
+}
+
+.pmail-pill-fyi {
+  color: var(--color-blue);
+  background: color-mix(in srgb, var(--color-blue) 15%, transparent);
+}
+
+.pmail-pill-unmatched {
+  color: var(--text-muted);
+  background: var(--background-modifier-hover);
+}
+
+.pmail-pill-new {
+  color: var(--color-green);
+  background: color-mix(in srgb, var(--color-green) 15%, transparent);
+}
+
+.pmail-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-s, 4px);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pmail-chip-waiting-us {
+  color: var(--color-orange);
+  border-color: color-mix(in srgb, var(--color-orange) 35%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--color-orange) 10%, transparent);
+}
+
+.pmail-chip-waiting-party {
+  color: var(--color-blue);
+  border-color: color-mix(in srgb, var(--color-blue) 35%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--color-blue) 10%, transparent);
+}
+
+.pmail-empty-list {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+/* Right pane: Thread detail */
+.pmail-detail-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--background-primary);
+}
+
+.pmail-empty-detail {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.pmail-empty-detail-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.pmail-empty-detail-hint {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.pmail-detail-header {
+  flex-shrink: 0;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pmail-detail-subject {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+}
+
+.pmail-detail-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.pmail-detail-sender {
+  font-weight: 500;
+  color: var(--text-normal);
+}
+
+.pmail-detail-sep {
+  color: var(--text-faint);
+}
+
+.pmail-action-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.pmail-action-spacer {
+  flex: 1 1 auto;
+}
+
+.pmail-detail-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 16px 20px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* Quick metadata bar */
+.pmail-meta-bar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-m, 8px);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.pmail-meta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pmail-meta-field-grow {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.pmail-meta-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.pmail-select,
+.pmail-input {
+  height: 28px;
+  padding: 2px 8px;
+  border-radius: var(--radius-s, 6px);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 12.5px;
+}
+
+.pmail-project-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pmail-project-input-row .pmail-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Agent Proposal Card */
+.pmail-proposal-card {
+  border-radius: var(--radius-m, 8px);
+  border: 1px solid color-mix(in srgb, var(--interactive-accent) 40%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--interactive-accent) 6%, var(--background-secondary));
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pmail-proposal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pmail-proposal-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--interactive-accent);
+}
+
+.pmail-proposal-count {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.pmail-proposal-summary {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-normal);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.pmail-proposal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pmail-proposal-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s, 6px);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  cursor: pointer;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.pmail-proposal-row:hover {
+  border-color: var(--interactive-accent);
+}
+
+.pmail-proposal-checkbox {
+  margin-top: 2px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.pmail-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-s, 4px);
+  font-family: var(--font-monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.pmail-kind-create_task {
+  color: var(--color-orange);
+  background: color-mix(in srgb, var(--color-orange) 12%, transparent);
+}
+
+.pmail-kind-log_note {
+  color: var(--color-blue);
+  background: color-mix(in srgb, var(--color-blue) 12%, transparent);
+}
+
+.pmail-kind-flag_change_order {
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 12%, transparent);
+}
+
+.pmail-kind-update_waiting_on {
+  color: var(--color-green);
+  background: color-mix(in srgb, var(--color-green) 12%, transparent);
+}
+
+.pmail-target-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--interactive-accent);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  height: auto;
+  box-shadow: none;
+}
+
+.pmail-target-chip:hover {
+  background: var(--background-modifier-hover);
+}
+
+.pmail-proposal-text {
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+  flex: 1 1 auto;
+}
+
+/* Message cards */
+.pmail-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pmail-message-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 8px);
+  background: var(--background-primary);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.pmail-message-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex-wrap: wrap;
+}
+
+.pmail-message-from {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pmail-message-sender-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.pmail-message-sender-email {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.pmail-message-date {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+
+.pmail-message-body {
+  padding: 12px 14px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pmail-message-fresh {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pmail-message-empty,
+.pmail-empty-messages {
+  font-size: 12.5px;
+  color: var(--text-faint);
+  font-style: italic;
+}
+
+.pmail-msg-link {
+  color: var(--interactive-accent);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.pmail-quoted {
+  margin-top: 10px;
+  border-top: 1px dashed var(--background-modifier-border);
+  padding-top: 8px;
+}
+
+.pmail-quoted > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  user-select: none;
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-s, 4px);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+}
+
+.pmail-quoted > summary:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.pmail-quoted-body {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Rules Tab */
+.pmail-rules-pane {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 18px 24px 32px;
+  background: var(--background-primary);
+}
+
+.pmail-rules-wrap {
+  max-width: 880px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.pmail-rules-header h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.pmail-rules-subtitle {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.pmail-rule-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-m, 8px);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.pmail-rule-pattern {
+  flex: 2 1 200px;
+}
+
+.pmail-rule-value {
+  flex: 1 1 160px;
+}
+
+.pmail-rules-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m, 8px);
+  overflow: hidden;
+}
+
+.pmail-rule-row {
+  display: grid;
+  grid-template-columns: 76px minmax(140px, 1fr) 78px minmax(100px, 180px) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+.pmail-rule-row:last-child {
+  border-bottom: none;
+}
+
+.pmail-rule-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.pmail-rule-pattern-text {
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+}
+
+.pmail-rule-value-text {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pmail-rule-effect-mute {
+  color: var(--color-red);
+  background: color-mix(in srgb, var(--color-red) 14%, transparent);
+}
+
+.pmail-rule-effect-keep {
+  color: var(--color-green);
+  background: color-mix(in srgb, var(--color-green) 14%, transparent);
+}
+
+.pmail-rule-effect-project {
+  color: var(--color-blue);
+  background: color-mix(in srgb, var(--color-blue) 14%, transparent);
+}

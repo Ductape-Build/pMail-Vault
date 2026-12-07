@@ -1,0 +1,9 @@
+{
+  "id": "pmail-inbox",
+  "name": "pMail Inbox",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Two-pane local-first email triage inbox over pMail ICM vault folders.",
+  "author": "pMail-Vault",
+  "isDesktopOnly": true
+}
