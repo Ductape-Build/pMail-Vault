@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from pmail.domain import RawMessage
-from pmail.providers.base import html_to_text, looks_like_html, make_snippet
+from pmail.providers.base import detect_bulk_message, html_to_text, looks_like_html, make_snippet
 
 
 def _as_tuple(val: Any) -> tuple[str, ...]:
@@ -48,6 +48,17 @@ def _parse_fixture_message(item: dict[str, Any], index: int) -> RawMessage:
     snippet = str(item.get("snippet") or "") or make_snippet(body_text)
     source_ref = str(item.get("source_ref") or "")
 
+    raw_headers = item.get("headers") if isinstance(item.get("headers"), dict) else {}
+    norm_headers = {str(k).lower(): str(v) for k, v in raw_headers.items() if v is not None}
+    if item.get("list_unsubscribe") and "list-unsubscribe" not in norm_headers:
+        norm_headers["list-unsubscribe"] = str(item["list_unsubscribe"])
+    if item.get("precedence") and "precedence" not in norm_headers:
+        norm_headers["precedence"] = str(item["precedence"])
+    if item.get("auto_submitted") and "auto-submitted" not in norm_headers:
+        norm_headers["auto-submitted"] = str(item["auto_submitted"])
+    detected_bulk, list_unsubscribe = detect_bulk_message(norm_headers, labels)
+    is_bulk = bool(item["is_bulk"]) if "is_bulk" in item else detected_bulk
+
     return RawMessage(
         message_id=message_id,
         thread_id=thread_id,
@@ -61,6 +72,8 @@ def _parse_fixture_message(item: dict[str, Any], index: int) -> RawMessage:
         body_text=body_text,
         labels=labels,
         source_ref=source_ref,
+        is_bulk=is_bulk,
+        list_unsubscribe=list_unsubscribe,
     )
 
 

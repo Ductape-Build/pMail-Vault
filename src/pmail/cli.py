@@ -18,6 +18,8 @@ from pmail.vault import (
     init_vault,
     list_queue,
     load_config,
+    mute_threads,
+    purge_muted_notes,
     rebuild_index,
     sync_vault,
     vault_status,
@@ -215,6 +217,38 @@ def _cmd_rebuild(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_mute(args: argparse.Namespace) -> int:
+    vault_dir = _resolve_vault(args)
+    result = mute_threads(
+        vault_dir,
+        args.pattern,
+        field=args.field,
+        effect=args.effect,
+    )
+    action_word = "Added" if result["rule_added"] else "Existing"
+    text = (
+        f"{action_word} {result['effect']} rule: {result['field']}={result['pattern']} "
+        f"(muted={result['muted_threads']}, removed={result['removed_notes']})"
+    )
+    _emit(result, as_json=bool(args.json), text=text)
+    return 0
+
+
+def _cmd_purge_muted(args: argparse.Namespace) -> int:
+    vault_dir = _resolve_vault(args)
+    purged = purge_muted_notes(vault_dir)
+    payload = {
+        "vault_dir": str(vault_dir),
+        "purged_notes": purged,
+    }
+    _emit(
+        payload,
+        as_json=bool(args.json),
+        text=f"Purged {purged} muted note(s) from mail/ (SQLite history preserved).",
+    )
+    return 0
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     vault_dir = _resolve_vault(args)
     links_script = vault_dir / "_tools" / "links.py"
@@ -324,6 +358,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_rebuild = sub.add_parser("rebuild", help="Rebuild SQLite index and folder _index.md files")
     _add_shared_flags(p_rebuild)
     p_rebuild.set_defaults(func=_cmd_rebuild)
+
+    p_mute = sub.add_parser(
+        "mute",
+        help="Add a mute or keep rule and mute matching existing mail threads",
+    )
+    _add_shared_flags(p_mute)
+    p_mute.add_argument("pattern", help="Sender email, domain, or subject glob pattern")
+    p_mute.add_argument(
+        "--field",
+        choices=("from", "domain", "subject"),
+        default="from",
+        help="Rule field to match against (default: from)",
+    )
+    p_mute.add_argument(
+        "--effect",
+        choices=("mute", "keep"),
+        default="mute",
+        help="Rule effect: mute or keep allowlist (default: mute)",
+    )
+    p_mute.set_defaults(func=_cmd_mute)
+
+    p_purge = sub.add_parser(
+        "purge-muted",
+        help="Remove muted markdown notes from mail/ while preserving SQLite history",
+    )
+    _add_shared_flags(p_purge)
+    p_purge.set_defaults(func=_cmd_purge_muted)
 
     p_check = sub.add_parser("check", help="Validate vault links and inputs via _tools/links.py")
     _add_shared_flags(p_check)

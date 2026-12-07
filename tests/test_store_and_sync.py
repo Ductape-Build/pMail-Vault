@@ -14,7 +14,7 @@ if _SRC not in sys.path:
 from pmail.frontmatter import parse_thread_note, update_frontmatter_in_place
 from pmail.providers.fixture import FixtureProvider
 from pmail.store import StateStore
-from pmail.vault import init_vault, rebuild_index, sync_vault
+from pmail.vault import VaultConfig, init_vault, load_config, rebuild_index, save_config, sync_vault
 
 
 def _write_fixture(path: Path, messages: list[dict[str, object]]) -> Path:
@@ -69,6 +69,68 @@ class InitAndStoreTests(unittest.TestCase):
         self.assertEqual(user_mail.read_text(encoding="utf-8"), "# Custom Note\n\nDo not overwrite.\n")
         self.assertEqual(rules_path.read_text(encoding="utf-8"), custom_rules)
         self.assertEqual(cfg_path.read_text(encoding="utf-8"), custom_cfg)
+
+    def test_init_vault_copies_obsidian_plugin_files_without_overwriting_user_settings(self) -> None:
+        custom_template = Path(self._tmp.name) / "tmpl"
+        (custom_template / ".obsidian" / "plugins" / "pmail-inbox").mkdir(parents=True)
+        (custom_template / ".obsidian" / "plugins" / "pmail-inbox" / "manifest.json").write_text(
+            '{"id":"pmail-inbox","version":"0.1.0"}\n',
+            encoding="utf-8",
+        )
+        (custom_template / ".obsidian" / "plugins" / "pmail-inbox" / "main.js").write_text(
+            "// plugin v1\n",
+            encoding="utf-8",
+        )
+        (custom_template / ".obsidian" / "workspace.json").write_text('{"template": true}\n', encoding="utf-8")
+        (custom_template / ".obsidian" / "app.json").write_text('{"template": true}\n', encoding="utf-8")
+
+        # Pre-populate user Obsidian settings and plugin data.json.
+        (self.vault / ".obsidian" / "plugins" / "pmail-inbox").mkdir(parents=True)
+        (self.vault / ".obsidian" / "workspace.json").write_text('{"userLayout": "custom"}\n', encoding="utf-8")
+        (self.vault / ".obsidian" / "app.json").write_text('{"vimMode": true}\n', encoding="utf-8")
+        (self.vault / ".obsidian" / "plugins" / "pmail-inbox" / "data.json").write_text(
+            '{"userPref": 42}\n',
+            encoding="utf-8",
+        )
+
+        first = init_vault(self.vault, template_dir=custom_template)
+        self.assertIn(".obsidian/plugins/pmail-inbox/manifest.json", first["created_files"])
+        self.assertIn(".obsidian/plugins/pmail-inbox/main.js", first["created_files"])
+        self.assertIn(".obsidian/workspace.json", first["skipped_files"])
+        self.assertIn(".obsidian/app.json", first["skipped_files"])
+        self.assertEqual(
+            (self.vault / ".obsidian" / "workspace.json").read_text(encoding="utf-8"),
+            '{"userLayout": "custom"}\n',
+        )
+        self.assertEqual(
+            (self.vault / ".obsidian" / "app.json").read_text(encoding="utf-8"),
+            '{"vimMode": true}\n',
+        )
+        self.assertEqual(
+            (self.vault / ".obsidian" / "plugins" / "pmail-inbox" / "data.json").read_text(encoding="utf-8"),
+            '{"userPref": 42}\n',
+        )
+
+        # Re-running init_vault with identical plugin files is idempotent.
+        second = init_vault(self.vault, template_dir=custom_template)
+        self.assertEqual(second["created_files"], [])
+        self.assertIn(".obsidian/plugins/pmail-inbox/main.js", second["skipped_files"])
+
+        # Updating plugin asset in template refreshes main.js while keeping user settings intact.
+        (custom_template / ".obsidian" / "plugins" / "pmail-inbox" / "main.js").write_text(
+            "// plugin v2\n",
+            encoding="utf-8",
+        )
+        third = init_vault(self.vault, template_dir=custom_template)
+        self.assertEqual(third["created_files"], [".obsidian/plugins/pmail-inbox/main.js"])
+        self.assertEqual(
+            (self.vault / ".obsidian" / "plugins" / "pmail-inbox" / "main.js").read_text(encoding="utf-8"),
+            "// plugin v2\n",
+        )
+        self.assertEqual(
+            (self.vault / ".obsidian" / "workspace.json").read_text(encoding="utf-8"),
+            '{"userLayout": "custom"}\n',
+        )
 
 
 class SyncAndRebuildTests(unittest.TestCase):
@@ -287,14 +349,171 @@ class SyncAndRebuildTests(unittest.TestCase):
         self.assertEqual(res.created_threads, 2)
         self.assertEqual(res.muted_threads, 1)
 
+        # Default write_muted_notes=False: muted thread recorded in SQLite only, not written to mail/.
         by_tid = {}
         for p in self.vault.glob("mail/*.md"):
             fm, _, _ = parse_thread_note(p.read_text(encoding="utf-8"))
             by_tid[fm.thread_id] = fm
 
-        self.assertEqual(by_tid["thr-promo"].status, "muted")
+        self.assertNotIn("thr-promo", by_tid)
         self.assertEqual(by_tid["thr-oak"].status, "new")
         self.assertEqual(by_tid["thr-oak"].project, "[[Oak Street Addition]]")
+
+        with StateStore.for_vault(self.vault) as store:
+            promo_row = store.get_thread("thr-promo")
+            self.assertIsNotNone(promo_row)
+            assert promo_row is not None
+            self.assertEqual(promo_row["status"], "muted")
+            self.assertEqual(promo_row["file_relpath"], ".muted/thr-promo")
+
+        # When write_muted_notes=True, newly muted threads DO write a mail/*.md note with status: muted.
+        cfg = load_config(self.vault)
+        cfg.write_muted_notes = True
+        save_config(self.vault, cfg)
+
+        fixture2 = _write_fixture(
+            self.root / "rules_mail_2.json",
+            [
+                {
+                    "message_id": "m-promo-2",
+                    "thread_id": "thr-promo-2",
+                    "sent_at": "2026-12-06T10:00:00Z",
+                    "from_email": "sales@promo.example",
+                    "from_name": "Big Deals",
+                    "subject": "Another Promo",
+                    "body_text": "Buy again!",
+                }
+            ],
+        )
+        with StateStore.for_vault(self.vault) as store:
+            store.set_sync_value("cursor:fixture", "0")
+        res2 = sync_vault(self.vault, FixtureProvider(fixture2))
+        self.assertEqual(res2.errors, ())
+        self.assertEqual(res2.muted_threads, 1)
+
+        by_tid_after = {
+            parse_thread_note(p.read_text(encoding="utf-8"))[0].thread_id: parse_thread_note(
+                p.read_text(encoding="utf-8")
+            )[0]
+            for p in self.vault.glob("mail/*.md")
+        }
+        self.assertEqual(by_tid_after["thr-promo-2"].status, "muted")
+
+    def test_auto_mute_bulk_and_keep_allowlist_override(self) -> None:
+        rules_path = self.vault / "_shared" / "mail-rules.md"
+        rules_path.write_text(
+            rules_path.read_text(encoding="utf-8")
+            + "\n| from | alerts@important.example | keep | |\n"
+            + "| subject | *Release* | project | [[Platform Ops]] |\n",
+            encoding="utf-8",
+        )
+
+        fixture = _write_fixture(
+            self.root / "bulk_mail.json",
+            [
+                {
+                    "message_id": "m-bulk-unsub",
+                    "thread_id": "thr-bulk-unsub",
+                    "sent_at": "2026-12-06T08:00:00Z",
+                    "from_email": "news@newsletter.example",
+                    "subject": "Weekly Round-up",
+                    "body_text": "Lots of links.",
+                    "list_unsubscribe": "<https://newsletter.example/unsub>",
+                },
+                {
+                    "message_id": "m-bulk-promo",
+                    "thread_id": "thr-bulk-promo",
+                    "sent_at": "2026-12-06T08:10:00Z",
+                    "from_email": "offers@store.example",
+                    "subject": "Weekend Sale",
+                    "body_text": "Shop now.",
+                    "labels": ["INBOX", "CATEGORY_PROMOTIONS"],
+                },
+                {
+                    "message_id": "m-bulk-kept",
+                    "thread_id": "thr-bulk-kept",
+                    "sent_at": "2026-12-06T08:20:00Z",
+                    "from_email": "alerts@important.example",
+                    "subject": "v2.4 Release Notes",
+                    "body_text": "Deployed cleanly.",
+                    "list_unsubscribe": "<https://important.example/unsub>",
+                    "precedence": "bulk",
+                },
+            ],
+        )
+
+        res = sync_vault(self.vault, FixtureProvider(fixture))
+        self.assertEqual(res.errors, ())
+        self.assertEqual(res.created_threads, 3)
+        self.assertEqual(res.muted_threads, 2)
+
+        # Only the keep-allowlisted bulk message gets a markdown note in mail/.
+        notes = {
+            parse_thread_note(p.read_text(encoding="utf-8"))[0].thread_id: parse_thread_note(
+                p.read_text(encoding="utf-8")
+            )[0]
+            for p in self.vault.glob("mail/*.md")
+        }
+        self.assertEqual(set(notes.keys()), {"thr-bulk-kept"})
+        self.assertEqual(notes["thr-bulk-kept"].status, "new")
+        self.assertEqual(notes["thr-bulk-kept"].project, "[[Platform Ops]]")
+
+        # Both auto-muted bulk threads are recorded in SQLite with .muted/ sentinels.
+        with StateStore.for_vault(self.vault) as store:
+            for tid in ("thr-bulk-unsub", "thr-bulk-promo"):
+                row = store.get_thread(tid)
+                self.assertIsNotNone(row)
+                assert row is not None
+                self.assertEqual(row["status"], "muted")
+                self.assertEqual(row["file_relpath"], f".muted/{tid}")
+
+        # A follow-up reply to an already-muted store-only thread stays store-only and never creates a note.
+        _write_fixture(
+            self.root / "bulk_mail.json",
+            [
+                {
+                    "message_id": "m-bulk-unsub",
+                    "thread_id": "thr-bulk-unsub",
+                    "sent_at": "2026-12-06T08:00:00Z",
+                    "from_email": "news@newsletter.example",
+                    "subject": "Weekly Round-up",
+                    "body_text": "Lots of links.",
+                    "list_unsubscribe": "<https://newsletter.example/unsub>",
+                },
+                {
+                    "message_id": "m-bulk-promo",
+                    "thread_id": "thr-bulk-promo",
+                    "sent_at": "2026-12-06T08:10:00Z",
+                    "from_email": "offers@store.example",
+                    "subject": "Weekend Sale",
+                    "body_text": "Shop now.",
+                    "labels": ["INBOX", "CATEGORY_PROMOTIONS"],
+                },
+                {
+                    "message_id": "m-bulk-kept",
+                    "thread_id": "thr-bulk-kept",
+                    "sent_at": "2026-12-06T08:20:00Z",
+                    "from_email": "alerts@important.example",
+                    "subject": "v2.4 Release Notes",
+                    "body_text": "Deployed cleanly.",
+                    "list_unsubscribe": "<https://important.example/unsub>",
+                    "precedence": "bulk",
+                },
+                {
+                    "message_id": "m-bulk-unsub-2",
+                    "thread_id": "thr-bulk-unsub",
+                    "sent_at": "2026-12-06T09:00:00Z",
+                    "from_email": "news@newsletter.example",
+                    "subject": "Re: Weekly Round-up",
+                    "body_text": "Correction link.",
+                },
+            ],
+        )
+        res_reply = sync_vault(self.vault, FixtureProvider(self.root / "bulk_mail.json"))
+        self.assertEqual(res_reply.errors, ())
+        self.assertEqual(res_reply.new_messages, 1)
+        self.assertEqual(res_reply.updated_threads, 1)
+        self.assertEqual(len(list(self.vault.glob("mail/*.md"))), 1)
 
     def test_rebuild_index_recovers_threads_table_from_mail_markdown(self) -> None:
         fixture = _write_fixture(

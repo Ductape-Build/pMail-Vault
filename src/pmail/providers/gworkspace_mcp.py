@@ -9,7 +9,7 @@ from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from typing import Any
 
 from pmail.domain import RawMessage
-from pmail.providers.base import html_to_text, looks_like_html, make_snippet
+from pmail.providers.base import detect_bulk_message, html_to_text, looks_like_html, make_snippet
 
 _DEFAULT_MCP_URL = "http://127.0.0.1:8765/mcp"
 _PROTOCOL_VERSION = "2025-03-26"
@@ -22,7 +22,8 @@ _PAGE_TOKEN_RE = re.compile(
     r"""page_token\s*(?:=\s*['"]([^'"]+)['"]|[:=]\s*([^\s,'"`)]+))""",
     re.IGNORECASE,
 )
-_BLOCK_START_RE = re.compile(r"(?m)^Message ID:\s+\S+")
+_BLOCK_START_RE = re.compile(r"(?m)^Message ID:\s+(\S+)[ \t]*$")
+_VALID_FALLBACK_MSG_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _BODY_MARKER_RE = re.compile(r"(?m)^---\s*BODY\s*---\s*$")
 _TRAILING_DIVIDER_RE = re.compile(r"(?:\n|^)---\s*$")
 
@@ -179,9 +180,18 @@ def _parse_search_results(text: str) -> tuple[list[tuple[str, str]], str | None]
 def _parse_batch_messages(
     text: str,
     thread_map: dict[str, str],
+    expected_ids: set[str] | None = None,
 ) -> tuple[list[RawMessage], list[int]]:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    matches = list(_BLOCK_START_RE.finditer(normalized))
+    effective_expected = expected_ids if expected_ids is not None else set(thread_map.keys())
+    matches = []
+    for candidate in _BLOCK_START_RE.finditer(normalized):
+        captured_id = candidate.group(1).strip()
+        if effective_expected:
+            if captured_id in effective_expected:
+                matches.append(candidate)
+        elif _VALID_FALLBACK_MSG_ID_RE.match(captured_id):
+            matches.append(candidate)
     if not matches:
         return [], []
 
@@ -227,6 +237,10 @@ def _parse_batch_messages(
             body_clean = html_to_text(body_clean)
         snippet = make_snippet(body_clean)
 
+        raw_labels = headers.get("labels", "") or headers.get("label", "")
+        labels = tuple(lbl.strip() for lbl in raw_labels.split(",") if lbl.strip())
+        is_bulk, list_unsubscribe = detect_bulk_message(headers, labels)
+
         messages.append(
             RawMessage(
                 message_id=message_id,
@@ -239,6 +253,9 @@ def _parse_batch_messages(
                 cc_addrs=cc_addrs,
                 snippet=snippet,
                 body_text=body_clean,
+                labels=labels,
+                is_bulk=is_bulk,
+                list_unsubscribe=list_unsubscribe,
             )
         )
 
@@ -431,7 +448,11 @@ class GoogleWorkspaceMcpProvider:
                     "body_format": "text",
                 },
             )
-            batch_msgs, batch_epochs = _parse_batch_messages(text, thread_map)
+            batch_msgs, batch_epochs = _parse_batch_messages(
+                text,
+                thread_map,
+                expected_ids=set(batch_ids),
+            )
             messages.extend(batch_msgs)
             epochs.extend(batch_epochs)
 

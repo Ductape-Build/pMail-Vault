@@ -14,7 +14,7 @@ from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from typing import Any
 
 from pmail.domain import RawMessage
-from pmail.providers.base import html_to_text, make_snippet
+from pmail.providers.base import detect_bulk_message, html_to_text, make_snippet
 
 _GM_THRID_RE = re.compile(rb"X-GM-THRID\s+(\d+)", re.IGNORECASE)
 _MSG_ID_TOKEN_RE = re.compile(r"<[^>]+>")
@@ -256,6 +256,13 @@ class ImapProvider:
                 subject = _decode_header_str(parsed.get("Subject"))
                 body_text = _extract_body_text(parsed)
                 snippet = make_snippet(body_text)
+                labels = (self.folder,)
+                bulk_headers = {
+                    "list-unsubscribe": _decode_header_str(parsed.get("List-Unsubscribe")),
+                    "precedence": _decode_header_str(parsed.get("Precedence")),
+                    "auto-submitted": _decode_header_str(parsed.get("Auto-Submitted")),
+                }
+                is_bulk, list_unsubscribe = detect_bulk_message(bulk_headers, labels)
 
                 messages.append(
                     RawMessage(
@@ -269,7 +276,9 @@ class ImapProvider:
                         cc_addrs=cc_addrs,
                         snippet=snippet,
                         body_text=body_text,
-                        labels=(self.folder,),
+                        labels=labels,
+                        is_bulk=is_bulk,
+                        list_unsubscribe=list_unsubscribe,
                     )
                 )
                 if uid_int > max_uid:

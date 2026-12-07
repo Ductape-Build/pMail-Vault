@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Iterable, Mapping
 from html.parser import HTMLParser
 from typing import Protocol, runtime_checkable
 
 from pmail.domain import RawMessage
+
+_BULK_PRECEDENCE_VALUES = frozenset({"bulk", "list", "junk"})
+_BULK_GMAIL_LABELS = frozenset({"CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"})
 
 _SKIP_TAGS = frozenset({"style", "script", "head", "noscript", "svg"})
 _BLOCK_TAGS = frozenset(
@@ -124,3 +128,23 @@ def make_snippet(text: str, max_len: int = 200) -> str:
     if len(collapsed) <= max_len:
         return collapsed
     return collapsed[: max_len - 1].rstrip() + "…"
+
+
+def detect_bulk_message(
+    headers: Mapping[str, str] | None = None,
+    labels: Iterable[str] = (),
+) -> tuple[bool, str]:
+    norm_headers = {str(k).strip().lower(): str(v).strip() for k, v in (headers or {}).items()}
+    list_unsubscribe = norm_headers.get("list-unsubscribe", "").strip()
+    precedence = norm_headers.get("precedence", "").strip().lower()
+    auto_submitted_raw = norm_headers.get("auto-submitted", "").strip().lower()
+    auto_submitted = auto_submitted_raw.split(";", 1)[0].strip() if auto_submitted_raw else ""
+
+    has_bulk_label = any(str(lbl).strip().upper() in _BULK_GMAIL_LABELS for lbl in labels)
+    is_bulk = (
+        bool(list_unsubscribe)
+        or precedence in _BULK_PRECEDENCE_VALUES
+        or (bool(auto_submitted) and auto_submitted != "no")
+        or has_bulk_label
+    )
+    return is_bulk, list_unsubscribe

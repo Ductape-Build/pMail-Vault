@@ -6,8 +6,8 @@ Deterministic routing and mute rules evaluated during `01_ingest` (`pmail sync`)
 
 - **Field:** `from`, `domain`, or `subject`
 - **Pattern:** case-insensitive glob pattern (`*` and `?` wildcards supported via `fnmatch`)
-- **Effect:** `mute` (sets thread `status: muted`) or `project` (assigns `project` wikilink)
-- **Value:** blank for `mute`; target wikilink (e.g. `[[Project Name]]`) for `project`
+- **Effect:** `mute` (sets thread `status: muted`), `keep` (allowlists sender/domain/subject against auto-mute), or `project` (assigns `project` wikilink)
+- **Value:** blank for `mute`/`keep`; target wikilink (e.g. `[[Project Name]]`) for `project`
 
 ## Rules
 

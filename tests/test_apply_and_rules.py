@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +14,21 @@ if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
 from pmail.buildtrack import BuildTrackAdapter
+from pmail.cli import main as cli_main
+from pmail.domain import MailRule, RawMessage, evaluate_rules, match_rule
 from pmail.frontmatter import parse_thread_note, parse_yaml_frontmatter, update_frontmatter_in_place
 from pmail.providers.fixture import FixtureProvider
-from pmail.rules import append_mute_rule, load_mail_rules
+from pmail.rules import append_mute_rule, append_rule, load_mail_rules
 from pmail.store import StateStore
-from pmail.vault import apply_vault, init_vault, sync_vault
+from pmail.vault import (
+    apply_vault,
+    init_vault,
+    load_config,
+    purge_muted_notes,
+    rebuild_index,
+    save_config,
+    sync_vault,
+)
 
 
 def _read_raw_frontmatter(path: Path) -> dict[str, Any]:
@@ -362,11 +374,213 @@ last_date: "2026-12-05T09:00:00Z"
         self.assertEqual(sync_res.created_threads, 1)
         self.assertEqual(sync_res.muted_threads, 1)
 
+        # Default write_muted_notes=False: thr-mute-3 is muted in SQLite without creating a mail/*.md file.
+        disk_tids = {
+            parse_thread_note(p.read_text(encoding="utf-8"))[0].thread_id
+            for p in self.vault.glob("mail/*.md")
+        }
+        self.assertNotIn("thr-mute-3", disk_tids)
+        with StateStore.for_vault(self.vault) as store:
+            row3 = store.get_thread("thr-mute-3")
+            self.assertIsNotNone(row3)
+            assert row3 is not None
+            self.assertEqual(row3["status"], "muted")
+            self.assertEqual(row3["file_relpath"], ".muted/thr-mute-3")
+
+        # When write_muted_notes=True, a subsequent muted thread writes a mail/*.md file with status: muted.
+        cfg = load_config(self.vault)
+        cfg.write_muted_notes = True
+        save_config(self.vault, cfg)
+        fixture_path_2 = self.root / "future2.json"
+        fixture_path_2.write_text(
+            json.dumps(
+                {
+                    "messages": [
+                        {
+                            "message_id": "m-noisy-4",
+                            "thread_id": "thr-mute-4",
+                            "sent_at": "2026-12-06T09:00:00Z",
+                            "from_email": "news@noisyvendor.example",
+                            "subject": "Daily Newsletter #4",
+                            "body_text": "Even more offers!",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        with StateStore.for_vault(self.vault) as store:
+            store.set_sync_value("cursor:fixture", "0")
+        sync_res_2 = sync_vault(self.vault, FixtureProvider(fixture_path_2))
+        self.assertEqual(sync_res_2.errors, ())
+        self.assertEqual(sync_res_2.muted_threads, 1)
         new_note = next(
-            p for p in self.vault.glob("mail/*.md") if parse_thread_note(p.read_text(encoding="utf-8"))[0].thread_id == "thr-mute-3"
+            p
+            for p in self.vault.glob("mail/*.md")
+            if parse_thread_note(p.read_text(encoding="utf-8"))[0].thread_id == "thr-mute-4"
         )
         fm_new, _, _ = parse_thread_note(new_note.read_text(encoding="utf-8"))
         self.assertEqual(fm_new.status, "muted")
+
+    def test_keep_rule_precedence_and_append_rule_idempotency(self) -> None:
+        rules_path = self.vault / "_shared" / "mail-rules.md"
+        self.assertTrue(append_rule(rules_path, "domain", "vendor.example", "mute"))
+        self.assertFalse(append_rule(rules_path, "domain", "@VENDOR.EXAMPLE", "mute"))
+        self.assertTrue(append_rule(rules_path, "from", "vip@vendor.example", "keep"))
+        self.assertFalse(append_rule(rules_path, "from", "VIP@vendor.example", "keep"))
+        self.assertTrue(append_rule(rules_path, "subject", "*Permit*", "project", "[[City Permits]]"))
+
+        rules = load_mail_rules(rules_path)
+        vip_bulk = RawMessage(
+            message_id="m-vip",
+            thread_id="t-vip",
+            sent_at="2026-12-06T10:00:00Z",
+            from_email="vip@vendor.example",
+            subject="Updated Permit Schedule",
+            is_bulk=True,
+        )
+        matched = match_rule(vip_bulk, rules)
+        self.assertIsNotNone(matched)
+        assert matched is not None
+        self.assertEqual(matched.effect, "keep")
+
+        should_mute, project = evaluate_rules(vip_bulk, rules, auto_mute_bulk=True)
+        self.assertFalse(should_mute)
+        self.assertEqual(project, "[[City Permits]]")
+
+        other_vendor = RawMessage(
+            message_id="m-other",
+            thread_id="t-other",
+            sent_at="2026-12-06T10:05:00Z",
+            from_email="sales@vendor.example",
+            subject="Sale",
+        )
+        should_mute_other, _ = evaluate_rules(other_vendor, rules, auto_mute_bulk=True)
+        self.assertTrue(should_mute_other)
+
+    def test_cli_mute_and_purge_muted_preserve_sqlite_history(self) -> None:
+        fixture_path = self.root / "cli_mute.json"
+        fixture_path.write_text(
+            json.dumps(
+                {
+                    "messages": [
+                        {
+                            "message_id": "m-cli-1",
+                            "thread_id": "thr-cli-1",
+                            "sent_at": "2026-12-06T09:00:00Z",
+                            "from_email": "deals@spam.example",
+                            "subject": "Promo 1",
+                            "body_text": "Buy things.",
+                        },
+                        {
+                            "message_id": "m-cli-2",
+                            "thread_id": "thr-cli-2",
+                            "sent_at": "2026-12-06T09:30:00Z",
+                            "from_email": "owner@client.example",
+                            "subject": "Real Project Email",
+                            "body_text": "Approved.",
+                        },
+                        {
+                            "message_id": "m-cli-3",
+                            "thread_id": "thr-cli-3",
+                            "sent_at": "2026-12-06T10:00:00Z",
+                            "from_email": "newsletter@other.example",
+                            "subject": "Already Muted Note",
+                            "body_text": "Old digest.",
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        sync_vault(self.vault, FixtureProvider(fixture_path))
+        self.assertEqual(len(list(self.vault.glob("mail/*.md"))), 3)
+
+        # Mark thr-cli-3 as status: muted on disk to test purge-muted.
+        for p in self.vault.glob("mail/*.md"):
+            md = p.read_text(encoding="utf-8")
+            fm, _, _ = parse_thread_note(md)
+            if fm.thread_id == "thr-cli-3":
+                p.write_text(update_frontmatter_in_place(md, {"status": "muted"}), encoding="utf-8")
+
+        # 1. pmail mute with default write_muted_notes=False adds rule, mutes in SQLite, removes .md file.
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli_main(
+                [
+                    "--vault",
+                    str(self.vault),
+                    "mute",
+                    "spam.example",
+                    "--field",
+                    "domain",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        mute_out = json.loads(buf.getvalue())
+        self.assertTrue(mute_out["rule_added"])
+        self.assertEqual(mute_out["muted_threads"], 1)
+        self.assertEqual(mute_out["removed_notes"], 1)
+
+        rules = load_mail_rules(self.vault / "_shared" / "mail-rules.md")
+        self.assertIn(MailRule(field="domain", pattern="spam.example", effect="mute"), rules)
+
+        # 2. pmail mute --effect keep adds allowlist rule without removing existing notes.
+        buf_keep = io.StringIO()
+        with redirect_stdout(buf_keep):
+            rc_keep = cli_main(
+                [
+                    "--vault",
+                    str(self.vault),
+                    "mute",
+                    "owner@client.example",
+                    "--effect",
+                    "keep",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc_keep, 0)
+        keep_out = json.loads(buf_keep.getvalue())
+        self.assertTrue(keep_out["rule_added"])
+        self.assertEqual(keep_out["muted_threads"], 0)
+        self.assertEqual(keep_out["removed_notes"], 0)
+
+        # 3. pmail purge-muted deletes remaining status: muted note (thr-cli-3) while preserving SQLite history.
+        buf_purge = io.StringIO()
+        with redirect_stdout(buf_purge):
+            rc_purge = cli_main(["--vault", str(self.vault), "purge-muted", "--json"])
+        self.assertEqual(rc_purge, 0)
+        purge_out = json.loads(buf_purge.getvalue())
+        self.assertEqual(purge_out["purged_notes"], 1)
+
+        # Only thr-cli-2 remains on disk in mail/.
+        remaining_tids = [
+            parse_thread_note(p.read_text(encoding="utf-8"))[0].thread_id
+            for p in self.vault.glob("mail/*.md")
+        ]
+        self.assertEqual(remaining_tids, ["thr-cli-2"])
+
+        # All 3 threads and all 3 messages remain intact in SQLite, and rebuild_index preserves .muted/ rows.
+        rebuild_index(self.vault)
+        with StateStore.for_vault(self.vault) as store:
+            t1 = store.get_thread("thr-cli-1")
+            t2 = store.get_thread("thr-cli-2")
+            t3 = store.get_thread("thr-cli-3")
+            self.assertIsNotNone(t1)
+            self.assertIsNotNone(t2)
+            self.assertIsNotNone(t3)
+            assert t1 is not None and t2 is not None and t3 is not None
+            self.assertEqual(t1["status"], "muted")
+            self.assertEqual(t1["file_relpath"], ".muted/thr-cli-1")
+            self.assertEqual(t2["status"], "new")
+            self.assertEqual(t3["status"], "muted")
+            self.assertEqual(t3["file_relpath"], ".muted/thr-cli-3")
+            msg_count = store.conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+            self.assertEqual(msg_count, 3)
+
+        # Re-running purge_muted_notes when none remain returns 0 cleanly.
+        self.assertEqual(purge_muted_notes(self.vault), 0)
 
     def test_mirror_references_writes_title_case_embeds_prunes_and_rebuilds_indexes(self) -> None:
         adapter = BuildTrackAdapter(cli_path="buildtrack", runner=lambda cmd: (0, "[]", ""))

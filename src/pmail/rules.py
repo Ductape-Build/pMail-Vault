@@ -6,10 +6,10 @@ import tempfile
 from pathlib import Path
 from typing import cast
 
-from pmail.domain import MailRule, RuleEffect, RuleField
+from pmail.domain import RULE_EFFECTS, MailRule, RuleEffect, RuleField
 
 _VALID_FIELDS = frozenset({"from", "domain", "subject"})
-_VALID_EFFECTS = frozenset({"mute", "project"})
+_VALID_EFFECTS = RULE_EFFECTS
 _SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?$")
 
 _DEFAULT_HEADER = (
@@ -93,22 +93,45 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def append_mute_rule(path: Path, from_email: str) -> bool:
-    email = from_email.strip().lower()
-    if not email or "\n" in email or "\r" in email or "|" in email:
-        raise ValueError(f"Invalid email address for mute rule: {from_email!r}")
+def append_rule(
+    path: Path,
+    field: RuleField,
+    pattern: str,
+    effect: RuleEffect,
+    value: str = "",
+) -> bool:
+    norm_field = str(field).strip().lower()
+    norm_effect = str(effect).strip().lower()
+    if norm_field not in _VALID_FIELDS:
+        raise ValueError(f"Invalid rule field: {field!r}")
+    if norm_effect not in _VALID_EFFECTS:
+        raise ValueError(f"Invalid rule effect: {effect!r}")
+
+    clean_pattern = pattern.strip()
+    if norm_field in ("from", "domain"):
+        clean_pattern = clean_pattern.lower()
+    if norm_field == "domain":
+        clean_pattern = clean_pattern.lstrip("@")
+    if not clean_pattern or "\n" in clean_pattern or "\r" in clean_pattern or "|" in clean_pattern:
+        raise ValueError(f"Invalid pattern for {norm_effect} rule: {pattern!r}")
+
+    clean_value = value.strip()
+    if "\n" in clean_value or "\r" in clean_value or "|" in clean_value:
+        raise ValueError(f"Invalid value for {norm_effect} rule: {value!r}")
 
     existing_text = path.read_text(encoding="utf-8") if path.is_file() else ""
     existing_rules = parse_mail_rules(existing_text)
     for rule in existing_rules:
         if (
-            rule.field == "from"
-            and rule.effect == "mute"
-            and rule.pattern.strip().lower() == email
+            rule.field == norm_field
+            and rule.effect == norm_effect
+            and rule.pattern.strip().lower() == clean_pattern.lower()
+            and rule.value.strip() == clean_value
         ):
             return False
 
-    new_row = f"| from | {email} | mute | |"
+    val_cell = f" {clean_value} " if clean_value else " "
+    new_row = f"| {norm_field} | {clean_pattern} | {norm_effect} |{val_cell}|"
 
     if not existing_text.strip():
         updated = f"{_DEFAULT_HEADER}{new_row}\n"
@@ -126,10 +149,9 @@ def append_mute_rule(path: Path, from_email: str) -> bool:
         lines.insert(last_table_idx + 1, new_row)
         updated = "\n".join(lines) + "\n"
     else:
-        sep = "\n\n" if existing_text.endswith("\n") else "\n\n"
         updated = (
             existing_text.rstrip("\n")
-            + sep
+            + "\n\n"
             + "| Field | Pattern | Effect | Value |\n"
             + "| --- | --- | --- | --- |\n"
             + new_row
@@ -138,3 +160,10 @@ def append_mute_rule(path: Path, from_email: str) -> bool:
 
     _atomic_write_text(path, updated)
     return True
+
+
+def append_mute_rule(path: Path, from_email: str) -> bool:
+    email = from_email.strip().lower()
+    if not email or "\n" in email or "\r" in email or "|" in email:
+        raise ValueError(f"Invalid email address for mute rule: {from_email!r}")
+    return append_rule(path, "from", email, "mute")

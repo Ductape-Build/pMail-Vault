@@ -19,7 +19,9 @@ ActionKind = Literal[
     "link_thread",
 ]
 RuleField = Literal["from", "domain", "subject"]
-RuleEffect = Literal["mute", "project"]
+RuleEffect = Literal["mute", "project", "keep"]
+
+RULE_EFFECTS: frozenset[RuleEffect] = frozenset({"mute", "project", "keep"})
 
 THREAD_STATUSES: frozenset[ThreadStatus] = frozenset(
     {"new", "review", "approve", "triaged", "mute", "muted"}
@@ -165,6 +167,8 @@ class RawMessage:
     body_text: str = ""
     labels: tuple[str, ...] = ()
     source_ref: str = ""
+    is_bulk: bool = False
+    list_unsubscribe: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.to_addrs, tuple):
@@ -258,23 +262,59 @@ class ApplyResult:
             object.__setattr__(self, "errors", tuple(self.errors))
 
 
-def match_rule(msg: RawMessage, rules: list[MailRule]) -> MailRule | None:
+def _rule_matches(msg: RawMessage, rule: MailRule) -> bool:
+    pattern = rule.pattern.strip().lower()
+    if not pattern:
+        return False
     sender = msg.from_email.strip().lower()
     domain = sender.split("@", 1)[1] if "@" in sender else ""
     subject = msg.subject.lower()
 
-    for rule in rules:
-        pattern = rule.pattern.strip().lower()
-        if not pattern:
-            continue
-        if rule.field == "from":
-            if fnmatch.fnmatchcase(sender, pattern):
-                return rule
-        elif rule.field == "domain":
-            clean_pattern = pattern.lstrip("@")
-            if domain and fnmatch.fnmatchcase(domain, clean_pattern):
-                return rule
-        elif rule.field == "subject":
-            if fnmatch.fnmatchcase(subject, pattern):
+    if rule.field == "from":
+        return fnmatch.fnmatchcase(sender, pattern)
+    if rule.field == "domain":
+        clean_pattern = pattern.lstrip("@")
+        return bool(domain) and fnmatch.fnmatchcase(domain, clean_pattern)
+    if rule.field == "subject":
+        return fnmatch.fnmatchcase(subject, pattern)
+    return False
+
+
+def match_rule(msg: RawMessage, rules: list[MailRule]) -> MailRule | None:
+    for effect in ("keep", "mute", "project"):
+        for rule in rules:
+            if rule.effect == effect and _rule_matches(msg, rule):
                 return rule
     return None
+
+
+def evaluate_rules(
+    msg: RawMessage,
+    rules: list[MailRule],
+    *,
+    auto_mute_bulk: bool = True,
+) -> tuple[bool, str]:
+    has_keep = False
+    has_mute = False
+    project_override = ""
+
+    for rule in rules:
+        if not _rule_matches(msg, rule):
+            continue
+        if rule.effect == "keep":
+            has_keep = True
+        elif rule.effect == "mute":
+            has_mute = True
+        elif rule.effect == "project" and rule.value and not project_override:
+            project_override = rule.value
+
+    if has_keep:
+        should_mute = False
+    elif has_mute:
+        should_mute = True
+    elif auto_mute_bulk and msg.is_bulk:
+        should_mute = True
+    else:
+        should_mute = False
+
+    return should_mute, project_override

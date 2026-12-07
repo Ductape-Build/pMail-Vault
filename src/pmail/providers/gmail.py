@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from pmail.domain import RawMessage
-from pmail.providers.base import html_to_text, make_snippet
+from pmail.providers.base import detect_bulk_message, html_to_text, make_snippet
 
 _GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
 _OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -266,6 +266,7 @@ class GmailProvider:
         body_text = _extract_gmail_body(payload)
         snippet = str(data.get("snippet") or "") or make_snippet(body_text)
         labels = tuple(str(lbl) for lbl in (data.get("labelIds") or []))
+        is_bulk, list_unsubscribe = detect_bulk_message(headers, labels)
 
         return RawMessage(
             message_id=message_id,
@@ -279,6 +280,8 @@ class GmailProvider:
             snippet=snippet,
             body_text=body_text,
             labels=labels,
+            is_bulk=is_bulk,
+            list_unsubscribe=list_unsubscribe,
         )
 
     def fetch_new(

@@ -18,9 +18,9 @@ if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
 from pmail.cli import build_parser
-from pmail.providers.base import html_to_text
+from pmail.providers.base import detect_bulk_message, html_to_text
 from pmail.providers.gmail import GmailProvider
-from pmail.providers.gworkspace_mcp import GoogleWorkspaceMcpProvider
+from pmail.providers.gworkspace_mcp import GoogleWorkspaceMcpProvider, _parse_batch_messages
 from pmail.providers.imap import ImapProvider
 from pmail.vault import VaultConfig, build_provider
 
@@ -41,6 +41,7 @@ def _build_multipart_email(
     references: str = "",
     in_reply_to: str = "",
     attachment_text: str | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> bytes:
     msg = email.message.EmailMessage()
     msg["Subject"] = subject
@@ -52,6 +53,8 @@ def _build_multipart_email(
         msg["References"] = references
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
+    for key, val in (extra_headers or {}).items():
+        msg[key] = val
 
     if plain_body is not None and html_body is not None:
         msg.set_content(plain_body)
@@ -297,6 +300,67 @@ class ImapProviderTests(unittest.TestCase):
             [("20", "(RFC822 X-GM-THRID)"), ("20", "(RFC822)"), ("21", "(RFC822)")],
         )
 
+    def test_imap_detects_bulk_headers_and_list_unsubscribe(self) -> None:
+        newsletter = _build_multipart_email(
+            subject="Weekly Digest",
+            sender="news@vendor.example",
+            to="owner@example.com",
+            date="Sat, 06 Dec 2026 14:00:00 +0000",
+            message_id="bulk-imap-1@vendor.example",
+            plain_body="Digest content.",
+            extra_headers={"List-Unsubscribe": "<https://vendor.example/unsub>"},
+        )
+        list_msg = _build_multipart_email(
+            subject="Mailing List Post",
+            sender="list@group.example",
+            to="owner@example.com",
+            date="Sat, 06 Dec 2026 14:05:00 +0000",
+            message_id="bulk-imap-2@group.example",
+            plain_body="List message.",
+            extra_headers={"Precedence": "list"},
+        )
+        auto_msg = _build_multipart_email(
+            subject="Automated Receipt",
+            sender="noreply@billing.example",
+            to="owner@example.com",
+            date="Sat, 06 Dec 2026 14:10:00 +0000",
+            message_id="bulk-imap-3@billing.example",
+            plain_body="Auto reply.",
+            extra_headers={"Auto-Submitted": "auto-generated"},
+        )
+        normal_msg = _build_multipart_email(
+            subject="Direct Question",
+            sender="client@home.example",
+            to="owner@example.com",
+            date="Sat, 06 Dec 2026 14:15:00 +0000",
+            message_id="direct-imap-4@home.example",
+            plain_body="Can we meet tomorrow?",
+            extra_headers={"Auto-Submitted": "no"},
+        )
+
+        client = _StubImapClient(
+            {
+                30: (newsletter, None),
+                31: (list_msg, None),
+                32: (auto_msg, None),
+                33: (normal_msg, None),
+            }
+        )
+        provider = ImapProvider(
+            host="imap.example.com",
+            username="owner@example.com",
+            password="secret",
+            client_factory=lambda host, port: client,
+        )
+        msgs, _ = provider.fetch_new(cursor=None)
+        self.assertEqual(len(msgs), 4)
+        self.assertTrue(msgs[0].is_bulk)
+        self.assertEqual(msgs[0].list_unsubscribe, "<https://vendor.example/unsub>")
+        self.assertTrue(msgs[1].is_bulk)
+        self.assertTrue(msgs[2].is_bulk)
+        self.assertFalse(msgs[3].is_bulk)
+        self.assertEqual(msgs[3].list_unsubscribe, "")
+
 
 class GmailProviderTests(unittest.TestCase):
     def _make_gmail_message_payload(
@@ -309,6 +373,8 @@ class GmailProviderTests(unittest.TestCase):
         rfc_msg_id: str,
         plain_text: str | None = None,
         html_text: str | None = None,
+        label_ids: list[str] | None = None,
+        extra_headers: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         parts: list[dict[str, Any]] = []
         if plain_text is not None:
@@ -334,21 +400,24 @@ class GmailProviderTests(unittest.TestCase):
                 "body": {"data": _b64url_encode("IGNORED ATTACHMENT")},
             }
         )
+        headers_list = [
+            {"name": "Message-ID", "value": f"<{rfc_msg_id}>"},
+            {"name": "Subject", "value": subject},
+            {"name": "From", "value": sender},
+            {"name": "To", "value": "owner@example.com"},
+            {"name": "Date", "value": "Sat, 06 Dec 2026 14:00:00 +0000"},
+        ]
+        if extra_headers:
+            headers_list.extend(extra_headers)
         return {
             "id": gmail_id,
             "threadId": thread_id,
             "internalDate": "1796565600000",
-            "labelIds": ["INBOX", "UNREAD"],
+            "labelIds": label_ids if label_ids is not None else ["INBOX", "UNREAD"],
             "snippet": "",
             "payload": {
                 "mimeType": "multipart/mixed",
-                "headers": [
-                    {"name": "Message-ID", "value": f"<{rfc_msg_id}>"},
-                    {"name": "Subject", "value": subject},
-                    {"name": "From", "value": sender},
-                    {"name": "To", "value": "owner@example.com"},
-                    {"name": "Date", "value": "Sat, 06 Dec 2026 14:00:00 +0000"},
-                ],
+                "headers": headers_list,
                 "parts": [
                     {
                         "mimeType": "multipart/alternative",
@@ -495,6 +564,63 @@ class GmailProviderTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             provider.fetch_new(cursor="100")
         self.assertEqual(ctx.exception.code, 500)
+
+    def test_gmail_detects_bulk_from_labels_and_headers(self) -> None:
+        promo_msg = self._make_gmail_message_payload(
+            gmail_id="gm-promo",
+            thread_id="thr-promo",
+            subject="Big Sale",
+            sender="deals@shop.example",
+            rfc_msg_id="promo@shop.example",
+            plain_text="Save 30% today.",
+            label_ids=["INBOX", "CATEGORY_PROMOTIONS"],
+        )
+        unsub_msg = self._make_gmail_message_payload(
+            gmail_id="gm-unsub",
+            thread_id="thr-unsub",
+            subject="Monthly Update",
+            sender="news@updates.example",
+            rfc_msg_id="unsub@updates.example",
+            plain_text="Newsletter.",
+            extra_headers=[{"name": "List-Unsubscribe", "value": "<mailto:unsub@updates.example>"}],
+        )
+        direct_msg = self._make_gmail_message_payload(
+            gmail_id="gm-direct",
+            thread_id="thr-direct",
+            subject="Project Schedule",
+            sender="pm@client.example",
+            rfc_msg_id="direct@client.example",
+            plain_text="Looks good.",
+        )
+
+        payload_by_id = {
+            "gm-promo": promo_msg,
+            "gm-unsub": unsub_msg,
+            "gm-direct": direct_msg,
+        }
+
+        def stub_urlopen(req: Any, timeout: int = 30) -> _StubHttpResponse:
+            del timeout
+            parsed = urllib.parse.urlparse(req.full_url)
+            if parsed.path.endswith("/profile"):
+                return _StubHttpResponse({"historyId": "950"})
+            if parsed.path.endswith("/messages"):
+                return _StubHttpResponse(
+                    {"messages": [{"id": "gm-promo"}, {"id": "gm-unsub"}, {"id": "gm-direct"}]}
+                )
+            for mid, pl in payload_by_id.items():
+                if parsed.path.endswith(f"/messages/{mid}"):
+                    return _StubHttpResponse(pl)
+            raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+        provider = GmailProvider(access_token="valid-tok", urlopen=stub_urlopen)
+        msgs, _ = provider.fetch_new(cursor=None)
+        self.assertEqual(len(msgs), 3)
+        self.assertTrue(msgs[0].is_bulk)
+        self.assertEqual(msgs[0].list_unsubscribe, "")
+        self.assertTrue(msgs[1].is_bulk)
+        self.assertEqual(msgs[1].list_unsubscribe, "<mailto:unsub@updates.example>")
+        self.assertFalse(msgs[2].is_bulk)
 
 
 class GoogleWorkspaceMcpProviderTests(unittest.TestCase):
@@ -870,6 +996,127 @@ class GoogleWorkspaceMcpProviderTests(unittest.TestCase):
         self.assertEqual(sync_args.provider, "google-workspace-mcp")
         self.assertEqual(sync_args.mcp_url, "http://127.0.0.1:8766/mcp")
         self.assertEqual(sync_args.max_messages, 15)
+
+    def test_mcp_github_message_id_in_body_never_splits_into_phantom_untitled(self) -> None:
+        search_text = (
+            "Found 2 messages matching query:\n\n"
+            "  1. Message ID: 1a24dab9edf54e24\n"
+            "     Thread ID: thr-gh-154\n"
+            "  2. Message ID: 1a24dab9edf54e25\n"
+            "     Thread ID: thr-followup-02\n"
+        )
+        batch_text = (
+            "Retrieved 2 messages:\n\n"
+            "Message ID: 1a24dab9edf54e24\n"
+            "Subject: [org/repo] Fix parser edge case (PR #154)\n"
+            "From: notifications@github.com\n"
+            "Date: Sat, 06 Dec 2026 14:00:00 +0000\n"
+            "List-Unsubscribe: <https://github.com/notifications/unsubscribe/abc123>\n"
+            "Precedence: list\n"
+            "To: dev@example.com\n\n"
+            "--- BODY ---\n"
+            "Merged #154 into main.\n\n"
+            "-- \n"
+            "Reply to this email directly or view it on GitHub.\n"
+            "Message ID: <org/repo/pull/154/c7448390942@github.com>\n"
+            "---\n\n"
+            "Message ID: 1a24dab9edf54e25\n"
+            "Subject: Real Follow-up Email\n"
+            "From: colleague@example.com\n"
+            "Date: Sat, 06 Dec 2026 15:00:00 +0000\n"
+            "To: dev@example.com\n\n"
+            "--- BODY ---\n"
+            "Looks great!\n"
+            "---\n"
+        )
+
+        def stub_urlopen(req: Any, timeout: int = 60) -> _StubHttpResponse:
+            del timeout
+            body = json.loads(req.data.decode("utf-8"))
+            method = body.get("method")
+            if method == "initialize":
+                return _StubHttpResponse(
+                    {"jsonrpc": "2.0", "id": body["id"], "result": {}},
+                    headers={"Content-Type": "application/json", "Mcp-Session-Id": "s-gh"},
+                )
+            if method == "notifications/initialized":
+                return _StubHttpResponse(b"")
+            tool_name = body["params"]["name"]
+            text = search_text if tool_name == "search_gmail_messages" else batch_text
+            return _StubHttpResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"content": [{"type": "text", "text": text}]},
+                },
+                headers={"Content-Type": "application/json"},
+            )
+
+        provider = GoogleWorkspaceMcpProvider(
+            user_google_email="dev@example.com",
+            urlopen=stub_urlopen,
+        )
+        msgs, _ = provider.fetch_new(cursor=None, lookback_days=7)
+
+        # Exactly 2 real messages; NO phantom untitled message from GitHub's footer line.
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[0].thread_id, "thr-gh-154")
+        self.assertEqual(msgs[0].subject, "[org/repo] Fix parser edge case (PR #154)")
+        self.assertEqual(msgs[0].sent_at, "2026-12-06T14:00:00Z")
+        self.assertIn(
+            "Message ID: <org/repo/pull/154/c7448390942@github.com>",
+            msgs[0].body_text,
+        )
+        self.assertTrue(msgs[0].is_bulk)
+        self.assertEqual(
+            msgs[0].list_unsubscribe,
+            "<https://github.com/notifications/unsubscribe/abc123>",
+        )
+
+        self.assertEqual(msgs[1].thread_id, "thr-followup-02")
+        self.assertEqual(msgs[1].subject, "Real Follow-up Email")
+        self.assertFalse(msgs[1].is_bulk)
+
+        # Fallback mode (empty expected_ids) also refuses angle-bracketed / path-like IDs in body text.
+        fallback_msgs, _ = _parse_batch_messages(batch_text, {}, expected_ids=set())
+        self.assertEqual(len(fallback_msgs), 2)
+        self.assertIn(
+            "Message ID: <org/repo/pull/154/c7448390942@github.com>",
+            fallback_msgs[0].body_text,
+        )
+
+    def test_mcp_and_helper_bulk_detection_signals(self) -> None:
+        batch_text = (
+            "Message ID: m-promo\n"
+            "Subject: Flash Deal\n"
+            "From: deals@retail.example\n"
+            "Date: Sat, 06 Dec 2026 10:00:00 +0000\n"
+            "Labels: INBOX, CATEGORY_PROMOTIONS\n\n"
+            "--- BODY ---\n"
+            "50% off!\n"
+            "---\n\n"
+            "Message ID: m-bulk\n"
+            "Subject: Status Digest\n"
+            "From: digest@service.example\n"
+            "Date: Sat, 06 Dec 2026 11:00:00 +0000\n"
+            "Precedence: Bulk\n\n"
+            "--- BODY ---\n"
+            "Weekly stats.\n"
+        )
+        msgs, _ = _parse_batch_messages(
+            batch_text,
+            {"m-promo": "t-promo", "m-bulk": "t-bulk"},
+            expected_ids={"m-promo", "m-bulk"},
+        )
+        self.assertEqual(len(msgs), 2)
+        self.assertTrue(msgs[0].is_bulk)
+        self.assertIn("CATEGORY_PROMOTIONS", msgs[0].labels)
+        self.assertTrue(msgs[1].is_bulk)
+
+        self.assertEqual(detect_bulk_message({"Auto-Submitted": "no"}, ()), (False, ""))
+        self.assertEqual(detect_bulk_message({"Auto-Submitted": "auto-replied"}, ()), (True, ""))
+        self.assertEqual(detect_bulk_message({}, ("CATEGORY_SOCIAL",)), (True, ""))
+        self.assertEqual(detect_bulk_message({}, ("CATEGORY_FORUMS",)), (True, ""))
 
 
 if __name__ == "__main__":

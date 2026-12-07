@@ -1,5 +1,6 @@
 from pmail.domain import (
     ALLOWED_TRANSITIONS,
+    RULE_EFFECTS,
     ActionKind,
     ApplyResult,
     MailRule,
@@ -12,6 +13,7 @@ from pmail.domain import (
     WaitingOn,
     action_dedupe_key,
     canonical_source_ref,
+    evaluate_rules,
     match_rule,
     next_status_on_reply,
     slugify,
@@ -23,7 +25,7 @@ from pmail.frontmatter import (
     render_thread_note,
     update_frontmatter_in_place,
 )
-from pmail.rules import append_mute_rule, load_mail_rules, parse_mail_rules
+from pmail.rules import append_mute_rule, append_rule, load_mail_rules, parse_mail_rules
 from pmail.store import StateStore
 
 __version__ = "0.1.0"
@@ -31,6 +33,7 @@ __version__ = "0.1.0"
 __all__ = [
     "__version__",
     "ALLOWED_TRANSITIONS",
+    "RULE_EFFECTS",
     "ActionKind",
     "ApplyResult",
     "MailRule",
@@ -44,7 +47,9 @@ __all__ = [
     "WaitingOn",
     "action_dedupe_key",
     "append_mute_rule",
+    "append_rule",
     "canonical_source_ref",
+    "evaluate_rules",
     "load_mail_rules",
     "match_rule",
     "next_status_on_reply",

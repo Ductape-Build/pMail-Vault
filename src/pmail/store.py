@@ -258,6 +258,7 @@ class StateStore:
         triaged_at: str | None = None,
         bucket: TriageBucket | None = None,
         project: str | None = None,
+        file_relpath: str | None = None,
         updated_at: str = "",
     ) -> bool:
         ts = updated_at or _utc_now()
@@ -272,6 +273,9 @@ class StateStore:
         if project is not None:
             sets.append("project = ?")
             params.append(project)
+        if file_relpath is not None:
+            sets.append("file_relpath = ?")
+            params.append(file_relpath)
         params.append(thread_id)
         with self.conn:
             cur = self.conn.execute(
@@ -306,10 +310,12 @@ class StateStore:
             for e in entries
         ]
         with self.conn:
-            self.conn.execute("DELETE FROM threads")
+            self.conn.execute(
+                "DELETE FROM threads WHERE NOT (status = 'muted' AND file_relpath LIKE '.muted/%')"
+            )
             self.conn.executemany(
                 """
-                INSERT INTO threads (
+                INSERT OR REPLACE INTO threads (
                     thread_id, file_relpath, subject, from_email, from_name,
                     last_message_id, last_date, status, bucket, project,
                     triaged_at, updated_at

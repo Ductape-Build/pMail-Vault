@@ -17,11 +17,15 @@ from typing import Any, Literal, cast
 from pmail.buildtrack import BuildTrackAdapter
 from pmail.domain import (
     ApplyResult,
+    MailRule,
     RawMessage,
+    RuleEffect,
+    RuleField,
     SyncResult,
     ThreadFrontmatter,
     ThreadStatus,
     action_dedupe_key,
+    evaluate_rules,
     match_rule,
     next_status_on_reply,
     thread_filename,
@@ -37,7 +41,7 @@ from pmail.providers.fixture import FixtureProvider
 from pmail.providers.gmail import GmailProvider
 from pmail.providers.gworkspace_mcp import GoogleWorkspaceMcpProvider
 from pmail.providers.imap import ImapProvider
-from pmail.rules import append_mute_rule, load_mail_rules
+from pmail.rules import append_mute_rule, append_rule, load_mail_rules
 from pmail.store import StateStore
 
 ProviderKind = Literal["gmail", "imap", "fixture", "google-workspace-mcp"]
@@ -76,6 +80,8 @@ class VaultConfig:
     gmail_query: str = ""
     mcp_url: str = "http://127.0.0.1:8765/mcp"
     max_messages: int = 50
+    auto_mute_bulk: bool = True
+    write_muted_notes: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -107,6 +113,8 @@ class VaultConfig:
             gmail_query=str(data.get("gmail_query", "") or ""),
             mcp_url=str(data.get("mcp_url", "http://127.0.0.1:8765/mcp") or "http://127.0.0.1:8765/mcp"),
             max_messages=int(data.get("max_messages", 50) or 50),
+            auto_mute_bulk=bool(data.get("auto_mute_bulk", True)),
+            write_muted_notes=bool(data.get("write_muted_notes", False)),
         )
 
 
@@ -285,11 +293,38 @@ def default_template_dir() -> Path:
     return Path(__file__).resolve().parents[2] / "template"
 
 
+_PROTECTED_OBSIDIAN_SETTINGS = frozenset(
+    {
+        ".obsidian/workspace.json",
+        ".obsidian/workspace-mobile.json",
+        ".obsidian/app.json",
+        ".obsidian/appearance.json",
+        ".obsidian/core-plugins.json",
+        ".obsidian/core-plugins-migration.json",
+        ".obsidian/hotkeys.json",
+        ".obsidian/graph.json",
+        ".obsidian/community-plugins.json",
+    }
+)
+
+
+def _is_pmail_plugin_asset(rel: Path) -> bool:
+    return (
+        len(rel.parts) >= 4
+        and rel.parts[:3] == (".obsidian", "plugins", "pmail-inbox")
+        and rel.name != "data.json"
+    )
+
+
 def _is_protected_user_path(rel: Path) -> bool:
     posix = rel.as_posix()
     if posix == "_shared/mail-rules.md":
         return True
+    if posix in _PROTECTED_OBSIDIAN_SETTINGS:
+        return True
     if rel.parts and rel.parts[0] in {"mail", "projects", ".local"}:
+        return True
+    if rel.parts[:2] == (".obsidian", "plugins") and rel.name == "data.json":
         return True
     return False
 
@@ -320,6 +355,13 @@ def init_vault(
             rel_file = rel_root / fname
             dst_file = target / rel_file
             if dst_file.exists():
+                if _is_pmail_plugin_asset(rel_file) and dst_file.is_file():
+                    if dst_file.read_bytes() == src_file.read_bytes():
+                        skipped_files.append(rel_file.as_posix())
+                        continue
+                    shutil.copy2(src_file, dst_file)
+                    created_files.append(rel_file.as_posix())
+                    continue
                 if _is_protected_user_path(rel_file) or dst_file.is_file():
                     skipped_files.append(rel_file.as_posix())
                     continue
@@ -402,6 +444,8 @@ def _normalize_message_body(msg: RawMessage) -> RawMessage:
         body_text=clean_body,
         labels=msg.labels,
         source_ref=msg.source_ref,
+        is_bulk=msg.is_bulk,
+        list_unsubscribe=msg.list_unsubscribe,
     )
 
 
@@ -452,8 +496,9 @@ def sync_vault(vault_dir: Path, provider: MailProvider) -> SyncResult:
                     latest = msgs[-1]
 
                     existing_row = store.get_thread(thread_id)
-                    if existing_row and existing_row.get("file_relpath"):
-                        file_relpath = existing_row["file_relpath"]
+                    existing_relpath = (existing_row.get("file_relpath") or "") if existing_row else ""
+                    if existing_relpath and not existing_relpath.startswith(".muted/"):
+                        file_relpath = existing_relpath
                         note_path = vault / file_relpath
                     else:
                         fname = thread_filename(latest.sent_at, latest.subject, thread_id)
@@ -461,6 +506,56 @@ def sync_vault(vault_dir: Path, provider: MailProvider) -> SyncResult:
                         note_path = vault / file_relpath
 
                     existed = note_path.is_file()
+                    muted_in_store_only = (
+                        not existed
+                        and existing_row is not None
+                        and existing_row.get("status") == "muted"
+                    )
+
+                    has_keep = False
+                    has_mute_rule = False
+                    rule_project = ""
+                    for candidate in reversed(msgs):
+                        matched = match_rule(candidate, rules)
+                        if matched is not None:
+                            if matched.effect == "keep":
+                                has_keep = True
+                            elif matched.effect == "mute":
+                                has_mute_rule = True
+                        _, candidate_project = evaluate_rules(
+                            candidate,
+                            rules,
+                            auto_mute_bulk=config.auto_mute_bulk,
+                        )
+                        if candidate_project and not rule_project:
+                            rule_project = candidate_project
+
+                    is_bulk_thread = any(m.is_bulk for m in msgs)
+                    should_mute_new = (not has_keep) and (
+                        has_mute_rule or (config.auto_mute_bulk and is_bulk_thread)
+                    )
+                    should_mute_existing = (not has_keep) and has_mute_rule
+
+                    if muted_in_store_only:
+                        assert existing_row is not None
+                        muted_relpath = existing_relpath or f".muted/{thread_id}"
+                        store.upsert_thread(
+                            thread_id=thread_id,
+                            file_relpath=muted_relpath,
+                            subject=existing_row.get("subject") or latest.subject,
+                            from_email=latest.from_email or existing_row.get("from_email", ""),
+                            from_name=latest.from_name or existing_row.get("from_name", ""),
+                            last_message_id=latest.message_id or existing_row.get("last_message_id", ""),
+                            last_date=latest.sent_at or existing_row.get("last_date", ""),
+                            status="muted",
+                            bucket=cast(Any, existing_row.get("bucket", "")),
+                            project=existing_row.get("project") or rule_project,
+                            triaged_at=existing_row.get("triaged_at", ""),
+                            updated_at=now_iso,
+                        )
+                        updated_threads += 1
+                        continue
+
                     if existed:
                         existing_md = note_path.read_text(encoding="utf-8")
                         existing_fm, existing_actions, existing_body = parse_thread_note(existing_md)
@@ -473,17 +568,11 @@ def sync_vault(vault_dir: Path, provider: MailProvider) -> SyncResult:
                         existing_proposal_summary = ""
                         extra_fm = {}
 
-                    matched_rule = None
-                    for candidate in reversed(msgs):
-                        matched_rule = match_rule(candidate, rules)
-                        if matched_rule is not None:
-                            break
-
                     status: ThreadStatus = existing_fm.status if existed else "new"
                     project = existing_fm.project if existed else ""
 
                     if not existed:
-                        if matched_rule is not None and matched_rule.effect == "mute":
+                        if should_mute_new:
                             status = "muted"
                             muted_threads += 1
                         else:
@@ -495,19 +584,37 @@ def sync_vault(vault_dir: Path, provider: MailProvider) -> SyncResult:
                         )
                         next_st = next_status_on_reply(status, prior_triaged_at, latest.sent_at)
                         if status == "triaged" and next_st == "new":
-                            if matched_rule is not None and matched_rule.effect == "mute":
+                            if should_mute_existing:
                                 status = "muted"
                                 muted_threads += 1
                             else:
                                 status = "new"
                                 reopened_threads += 1
-                        elif status == "new" and matched_rule is not None and matched_rule.effect == "mute":
+                        elif status == "new" and should_mute_existing:
                             status = "muted"
                             muted_threads += 1
 
-                    if matched_rule is not None and matched_rule.effect == "project" and matched_rule.value:
-                        if not project:
-                            project = matched_rule.value
+                    if rule_project and not project:
+                        project = rule_project
+
+                    if not existed and status == "muted" and not config.write_muted_notes:
+                        muted_relpath = f".muted/{thread_id}"
+                        store.upsert_thread(
+                            thread_id=thread_id,
+                            file_relpath=muted_relpath,
+                            subject=latest.subject,
+                            from_email=latest.from_email,
+                            from_name=latest.from_name,
+                            last_message_id=latest.message_id,
+                            last_date=latest.sent_at,
+                            status="muted",
+                            bucket="",
+                            project=project,
+                            triaged_at="",
+                            updated_at=now_iso,
+                        )
+                        created_threads += 1
+                        continue
 
                     subject = existing_fm.subject or latest.subject
                     message_count = (existing_fm.message_count if existed else 0) + len(msgs)
@@ -936,4 +1043,146 @@ def vault_status(vault_dir: Path) -> dict[str, Any]:
         "status_counts": counts,
         "pending_approvals": counts.get("approve", 0),
         "checks": checks,
+    }
+
+
+def purge_muted_notes(vault_dir: Path) -> int:
+    vault = Path(vault_dir)
+    mail_dir = vault / "mail"
+    now_iso = _utc_now()
+    purged = 0
+
+    with VaultLock(vault):
+        if not mail_dir.is_dir():
+            return 0
+        with StateStore.for_vault(vault) as store:
+            for note_path in sorted(mail_dir.glob("*.md")):
+                if note_path.name.lower() == "_index.md":
+                    continue
+                content = note_path.read_text(encoding="utf-8")
+                fm, _, _ = parse_thread_note(content)
+                if fm.status != "muted":
+                    continue
+                thread_id = fm.thread_id or note_path.stem
+                muted_relpath = f".muted/{thread_id}"
+                existing_row = store.get_thread(thread_id)
+                if existing_row is None:
+                    store.upsert_thread(
+                        thread_id=thread_id,
+                        file_relpath=muted_relpath,
+                        subject=fm.subject,
+                        from_email=fm.from_email,
+                        from_name=fm.from_name,
+                        last_message_id=fm.last_message_id,
+                        last_date=fm.last_date,
+                        status="muted",
+                        bucket=fm.bucket,
+                        project=fm.project,
+                        triaged_at=fm.triaged_at,
+                        updated_at=now_iso,
+                    )
+                else:
+                    store.update_thread_status(
+                        thread_id,
+                        "muted",
+                        file_relpath=muted_relpath,
+                        bucket=fm.bucket,
+                        project=fm.project,
+                        updated_at=now_iso,
+                    )
+                note_path.unlink()
+                purged += 1
+
+    return purged
+
+
+def mute_threads(
+    vault_dir: Path,
+    pattern: str,
+    *,
+    field: RuleField = "from",
+    effect: Literal["mute", "keep"] = "mute",
+) -> dict[str, Any]:
+    vault = Path(vault_dir)
+    mail_dir = vault / "mail"
+    rules_path = vault / "_shared" / "mail-rules.md"
+    now_iso = _utc_now()
+
+    with VaultLock(vault):
+        config = load_config(vault)
+        rule_added = append_rule(rules_path, field, pattern, effect)
+
+        muted_threads = 0
+        removed_notes = 0
+        if effect == "mute" and mail_dir.is_dir():
+            rule = MailRule(field=field, pattern=pattern, effect="mute")
+            with StateStore.for_vault(vault) as store:
+                for note_path in sorted(mail_dir.glob("*.md")):
+                    if note_path.name.lower() == "_index.md":
+                        continue
+                    content = note_path.read_text(encoding="utf-8")
+                    fm, _, _ = parse_thread_note(content)
+                    thread_id = fm.thread_id or note_path.stem
+                    probe = RawMessage(
+                        message_id=fm.last_message_id or f"probe-{thread_id}",
+                        thread_id=thread_id,
+                        sent_at=fm.last_date,
+                        from_email=fm.from_email,
+                        from_name=fm.from_name,
+                        subject=fm.subject,
+                    )
+                    if match_rule(probe, [rule]) is None:
+                        continue
+
+                    existing_row = store.get_thread(thread_id)
+                    file_relpath = note_path.relative_to(vault).as_posix()
+                    if config.write_muted_notes:
+                        updated_md = update_frontmatter_in_place(
+                            content,
+                            {"status": "muted", "synced_at": now_iso},
+                        )
+                        atomic_write_text(note_path, updated_md)
+                        target_relpath = file_relpath
+                    else:
+                        target_relpath = f".muted/{thread_id}"
+
+                    if existing_row is None:
+                        store.upsert_thread(
+                            thread_id=thread_id,
+                            file_relpath=target_relpath,
+                            subject=fm.subject,
+                            from_email=fm.from_email,
+                            from_name=fm.from_name,
+                            last_message_id=fm.last_message_id,
+                            last_date=fm.last_date,
+                            status="muted",
+                            bucket=fm.bucket,
+                            project=fm.project,
+                            triaged_at=fm.triaged_at,
+                            updated_at=now_iso,
+                        )
+                    else:
+                        store.update_thread_status(
+                            thread_id,
+                            "muted",
+                            file_relpath=target_relpath,
+                            bucket=fm.bucket,
+                            project=fm.project,
+                            updated_at=now_iso,
+                        )
+
+                    if not config.write_muted_notes:
+                        note_path.unlink()
+                        removed_notes += 1
+
+                    muted_threads += 1
+
+    return {
+        "vault_dir": str(vault.resolve()),
+        "field": field,
+        "pattern": pattern,
+        "effect": effect,
+        "rule_added": rule_added,
+        "muted_threads": muted_threads,
+        "removed_notes": removed_notes,
     }
